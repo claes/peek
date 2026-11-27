@@ -111,6 +111,10 @@ impl ViewerState {
         })
     }
 
+    pub(crate) fn initialize_graphics(&mut self) {
+        self.screen.initialize_graphics(self.peek_theme.style_mode);
+    }
+
     pub(crate) fn frame(&self) -> &SessionFrame {
         self.frames.last().expect("non-empty stack")
     }

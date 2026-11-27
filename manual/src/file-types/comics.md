@@ -1,5 +1,8 @@
 # Comic archives
 
+Comic pages use native terminal graphics in `auto` mode when supported. Page navigation, zoom, pan,
+and fit controls also work with native graphics.
+
 | Format | Extension | Spec                                                                                     |
 | ------ | --------- | ---------------------------------------------------------------------------------------- |
 | CBZ    | `.cbz`    | [Comic book ZIP](https://en.wikipedia.org/wiki/Comic_book_archive), a ZIP of page images |

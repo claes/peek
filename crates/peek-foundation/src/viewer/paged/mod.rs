@@ -12,7 +12,7 @@
 //! [`crate::viewer::modes::RenderedTextMode`] for text documents. The
 //! renderer owns whatever per-page caching its source needs (decoded
 //! source bitmap for CBZ, rasterized effective grid for PDF) and
-//! returns the viewport-sized ASCII for the current zoom/scroll state;
+//! returns viewport pixels or glyphs for the current zoom and scroll state.
 //! [`PagedImageMode<R>`] handles navigation, zoom, pan, and the `Mode`
 //! impl itself but no longer caches rendered output of its own.
 //!
@@ -212,6 +212,7 @@ pub const CYCLE_FIT_HELP: HelpEntry = (
 /// state, plus the effective-grid dimensions (= base × zoom) so the
 /// caller can derive scroll bounds without measuring `lines` itself.
 pub struct PagedRender {
+    pub bitmap: Option<crate::viewer::image_render::BitmapFrame>,
     /// Rendered cells, sized to the visible viewport.
     pub lines: Vec<String>,
     /// Effective grid (base × zoom) in cells. Used for scroll bounds
@@ -231,6 +232,7 @@ pub struct PagedRender {
 /// every implementor.
 #[derive(Copy, Clone, Debug)]
 pub struct RenderArgs {
+    pub graphics: crate::viewer::image_render::GraphicsCapabilities,
     /// Unscaled viewport (`zoom = 1` base). Implementors multiply by
     /// `zoom.factor()` when sizing their source rasterisation.
     pub term: TermSize,
@@ -286,6 +288,7 @@ pub trait PageRenderer {
 pub fn image_placeholder(text: &str, term: TermSize) -> PagedRender {
     let cols = (text.len() as u32).max(1).min(term.cols);
     PagedRender {
+        bitmap: None,
         lines: vec![text.to_string()],
         effective_cols: cols,
         effective_rows: 1,

@@ -69,6 +69,7 @@ pub struct PagedImageMode<R: PageRenderer> {
     /// Reconstructed-text overlay state (`o`). Only flippable when the
     /// renderer reports `supports_text_overlay`; stays false otherwise.
     text_overlay: bool,
+    graphics: crate::viewer::image_render::GraphicsCapabilities,
     /// Last viewport rendered into, captured at the end of
     /// `render_window`. Read by `handle` / `scroll` to compute scroll
     /// bounds and zoom anchoring without re-running the renderer.
@@ -95,6 +96,7 @@ impl<R: PageRenderer> PagedImageMode<R> {
             warnings: Vec::new(),
             pan: ZoomPanState::new(),
             text_overlay: false,
+            graphics: Default::default(),
             last_viewport_cols: 0,
             last_viewport_rows: 0,
             last_effective_cols: 0,
@@ -123,12 +125,29 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
             self.last_effective_cols = 0;
             self.last_effective_rows = 0;
             return Ok(Window {
+                bitmap: None,
                 lines: Vec::new(),
                 total: 0,
             });
         }
+        self.image_config.style_mode = ctx.peek_theme.style_mode;
+        self.graphics = if self.text_overlay {
+            Default::default()
+        } else {
+            ctx.graphics
+        };
+        if !self.text_overlay
+            && let Some(warning) = self
+                .graphics
+                .fallback_warning(self.image_config.mode, self.image_config.style_mode)
+        {
+            self.warnings.push(warning);
+        }
         let args = RenderArgs {
-            term: term_size_for(ctx.term_cols, ctx.term_rows),
+            graphics: self.graphics,
+            term: self
+                .graphics
+                .layout_term(term_size_for(ctx.term_cols, ctx.term_rows)),
             zoom: self.pan.zoom,
             scroll_x: self.pan.scroll_x,
             scroll_y: self.pan.scroll_y,
@@ -149,6 +168,7 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
         self.pan.scroll_x = self.pan.scroll_x.min(max_x);
         self.pan.scroll_y = self.pan.scroll_y.min(max_y);
         Ok(Window {
+            bitmap: render.bitmap,
             lines: render.lines,
             total: render.effective_rows as usize,
         })
@@ -193,6 +213,7 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
         let saved_current = self.current;
         let saved_pan = std::mem::replace(&mut self.pan, ZoomPanState::new());
         let args = RenderArgs {
+            graphics: Default::default(),
             term: term_size_for(ctx.term_cols, ctx.term_rows),
             zoom: self.pan.zoom,
             scroll_x: 0,
@@ -232,6 +253,14 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
     }
 
     fn handle(&mut self, action: Action) -> Handled {
+        if matches!(action, Action::CycleImageMode | Action::CycleImageModeBack) {
+            self.image_config.mode = self.graphics.cycle(
+                self.image_config.mode,
+                action == Action::CycleImageModeBack,
+                self.image_config.style_mode,
+            );
+            return Handled::Yes;
+        }
         if action == Action::ToggleTextOverlay {
             if !self.renderer.supports_text_overlay() {
                 return Handled::No;
@@ -284,7 +313,17 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
         if count == 0 {
             return Vec::new();
         }
-        let mut out = vec![(format!("page {}/{}", self.current + 1, count), theme.muted)];
+        let mut out = vec![
+            (format!("page {}/{}", self.current + 1, count), theme.muted),
+            (
+                self.graphics
+                    .resolve(self.image_config.mode, self.image_config.style_mode)
+                    .label()
+                    .to_owned(),
+                theme.label,
+            ),
+            (self.image_config.fit.label().to_owned(), theme.label),
+        ];
         if !self.pan.zoom.is_one() {
             out.push((self.pan.zoom.label(), theme.label));
         }
@@ -367,6 +406,7 @@ mod tests {
                 // terminal) = 80×40. Renderer fills the viewport with
                 // 'X' so the test can spot-check shape.
                 Ok(PagedRender {
+                    bitmap: None,
                     lines: (0..40).map(|_| "X".repeat(80)).collect(),
                     effective_cols: 160,
                     effective_rows: 40,
@@ -405,6 +445,7 @@ mod tests {
             extras: Box::new(NoExtras),
         };
         let ctx = RenderCtx {
+            graphics: Default::default(),
             file_info: &file_info,
             theme_name: PeekThemeName::default(),
             peek_theme: &peek_theme,

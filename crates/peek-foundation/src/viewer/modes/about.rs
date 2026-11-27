@@ -140,7 +140,11 @@ impl Mode for AboutMode {
 
         let total = lines.len();
         let lines = slice_window(&lines, scroll, rows);
-        Ok(Window { lines, total })
+        Ok(Window {
+            bitmap: None,
+            lines,
+            total,
+        })
     }
 
     fn extra_actions(&self) -> &'static [HelpEntry] {

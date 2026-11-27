@@ -55,8 +55,39 @@ pub(crate) fn render_image_window_mapped(
 ) -> (PagedRender, GridMap) {
     let mut config = config;
     config.style_mode = args.style_mode;
+    let graphics = if args.text_overlay {
+        Default::default()
+    } else {
+        args.graphics
+    };
+    config.mode = graphics.resolve(config.mode, args.style_mode);
     let prep = prepare_decoded(img.clone(), &config, args.term);
     let (src_w, src_h) = (prep.source.width(), prep.source.height());
+    if let Some(render) = super::native_render::render_bitmap(
+        &prep,
+        config,
+        args.term,
+        args.zoom.factor(),
+        (args.scroll_x, args.scroll_y),
+        graphics,
+    ) {
+        let map = GridMap {
+            effective_cols: render.effective_cols,
+            effective_rows: render.effective_rows,
+            viewport_cols: render.viewport_cols,
+            viewport_rows: render.viewport_rows,
+            scroll_x: args
+                .scroll_x
+                .min(render.effective_cols.saturating_sub(render.viewport_cols)),
+            scroll_y: args
+                .scroll_y
+                .min(render.effective_rows.saturating_sub(render.viewport_rows)),
+            src_w,
+            src_h,
+        };
+        return (render, map);
+    }
+
     if args.zoom.is_one() {
         // Fast path: prepare_decoded already sized to the base grid;
         // crop the visible window for the current pan.
@@ -74,6 +105,7 @@ pub(crate) fn render_image_window_mapped(
         };
         let lines = image_render::render_prepared(&prep, &config, window);
         let render = PagedRender {
+            bitmap: None,
             lines,
             effective_cols: prep.cols,
             effective_rows: prep.rows,
@@ -112,6 +144,7 @@ pub(crate) fn render_image_window_mapped(
     };
     (
         PagedRender {
+            bitmap: None,
             lines: result.lines,
             effective_cols: result.effective_cols,
             effective_rows: result.effective_rows,

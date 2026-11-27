@@ -1,5 +1,8 @@
 # EPS and PostScript
 
+Embedded raster previews and Ghostscript renders use native terminal graphics in `auto` mode when
+supported. Full PostScript rendering still requires Ghostscript.
+
 peek opens `.eps` (Encapsulated PostScript) and `.ps` (PostScript) files. PostScript is a program,
 not a plain image. peek shows whatever it can extract or render, in up to four views.
 

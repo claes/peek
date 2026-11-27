@@ -46,6 +46,9 @@ use crate::viewer::ui::Action;
 /// working buffer stays viewport-sized regardless of zoom.
 pub(crate) struct ImageView {
     pub config: ImageConfig,
+    pub graphics: crate::viewer::image_render::GraphicsCapabilities,
+    warning: Option<String>,
+    warned_mode: Option<crate::viewer::image_render::ImageMode>,
     pub pan: ZoomPanState,
 }
 
@@ -61,8 +64,23 @@ impl ImageView {
     pub fn new(config: ImageConfig) -> Self {
         Self {
             config,
+            graphics: Default::default(),
+            warning: None,
+            warned_mode: None,
             pan: ZoomPanState::new(),
         }
+    }
+
+    /// Resolve the request before preparing a native or glyph intermediate.
+    /// Glyph-only consumers leave capabilities empty.
+    pub fn render_config(&self) -> ImageConfig {
+        let mut config = self.config;
+        config.mode = self.graphics.resolve(config.mode, config.style_mode);
+        config
+    }
+
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        self.warning.take().into_iter().collect()
     }
 
     /// Live zoom level. Exposed for renderers that bucket detail by
@@ -97,10 +115,18 @@ impl ImageView {
     /// top of `render_window` before preparing the image.
     pub fn prepare_term(&mut self, ctx: &RenderCtx) -> TermSize {
         self.config.style_mode = ctx.peek_theme.style_mode;
-        cell_size::term_size(
+        if self.warned_mode != Some(self.config.mode)
+            && let Some(warning) = self
+                .graphics
+                .fallback_warning(self.config.mode, self.config.style_mode)
+        {
+            self.warning = Some(warning);
+            self.warned_mode = Some(self.config.mode);
+        }
+        self.graphics.layout_term(cell_size::term_size(
             ctx.term_cols.min(u32::MAX as usize) as u32,
             ctx.term_rows.min(u32::MAX as usize) as u32,
-        )
+        ))
     }
 
     /// Clamp the held pan offsets to the effective grid + viewport,
@@ -113,6 +139,29 @@ impl ImageView {
     /// (zoom-aware) so the status line's scroll math has the right
     /// denominator at every zoom level.
     pub fn render_prepared(&mut self, prep: &PreparedImage, term: TermSize) -> Window {
+        if let Some(render) = super::native_render::render_bitmap(
+            prep,
+            self.config,
+            term,
+            self.pan.zoom.factor(),
+            (self.pan.scroll_x, self.pan.scroll_y),
+            self.graphics,
+        ) {
+            self.pan.scroll_x = self
+                .pan
+                .scroll_x
+                .min(render.effective_cols.saturating_sub(render.viewport_cols));
+            self.pan.scroll_y = self
+                .pan
+                .scroll_y
+                .min(render.effective_rows.saturating_sub(render.viewport_rows));
+            return Window {
+                bitmap: render.bitmap,
+                lines: render.lines,
+                total: render.effective_rows as usize,
+            };
+        }
+
         if self.pan.zoom.is_one() {
             let (max_x, max_y) = render::max_scroll(prep.cols, prep.rows, term.cols, term.rows);
             self.pan.scroll_x = self.pan.scroll_x.min(max_x);
@@ -127,6 +176,7 @@ impl ImageView {
             };
             let lines = render::render_prepared(prep, &self.config, window);
             return Window {
+                bitmap: None,
                 lines,
                 total: prep.rows as usize,
             };
@@ -144,6 +194,7 @@ impl ImageView {
         self.pan.scroll_x = self.pan.scroll_x.min(max_x);
         self.pan.scroll_y = self.pan.scroll_y.min(max_y);
         Window {
+            bitmap: None,
             lines: result.lines,
             total: result.effective_rows as usize,
         }
@@ -193,6 +244,14 @@ impl ImageView {
     /// when the key matched, `None` to let the caller's own `match`
     /// continue.
     pub fn handle_config_cycle(&mut self, action: Action) -> Option<Handled> {
+        if matches!(action, Action::CycleImageMode | Action::CycleImageModeBack) {
+            self.config.mode = self.graphics.cycle(
+                self.config.mode,
+                action == Action::CycleImageModeBack,
+                self.config.style_mode,
+            );
+            return Some(Handled::Yes);
+        }
         let h = cycle_image_config(action, &mut self.config)?;
         if action == Action::CycleFitMode {
             self.pan.reset_pan();
@@ -213,7 +272,13 @@ impl ImageView {
     /// [`super::anim_frame::AnimFrameState::status_segment`].
     pub fn status_segments(&self, theme: &PeekTheme) -> Vec<(String, Color)> {
         let mut out = vec![
-            (self.config.mode.label().to_string(), theme.label),
+            (
+                self.graphics
+                    .resolve(self.config.mode, self.config.style_mode)
+                    .label()
+                    .to_string(),
+                theme.label,
+            ),
             (self.config.fit.label().to_string(), theme.label),
         ];
         if !self.pan.zoom.is_one() {

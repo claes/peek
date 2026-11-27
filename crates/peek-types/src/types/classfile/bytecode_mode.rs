@@ -126,7 +126,11 @@ impl Mode for BytecodeMode {
         let total = cache.lines.len();
         let mut win = slice_window(&cache.lines, scroll, rows);
         search::overlay_window(&mut win, scroll, self.search.as_ref(), ctx.peek_theme);
-        Ok(Window { lines: win, total })
+        Ok(Window {
+            bitmap: None,
+            lines: win,
+            total,
+        })
     }
 
     fn total_lines(&self) -> Option<usize> {

@@ -1,5 +1,8 @@
 # peek
 
+Static image views, including PDF pages, use Kitty, Sixel, or iTerm2 graphics when supported. Use
+`--image-mode full` for glyph art. Printing and multiplexer sessions retain glyph rendering.
+
 ```
                  __
    ___  ___ ___ / /__
@@ -72,6 +75,13 @@ peek is a single-file viewer. It reads one path, or stdin, at a time. To view se
 peek once for each file.
 
 ## Install
+
+With Nix, build and run peek from this checkout:
+
+```sh
+nix build
+nix run . -- src/main.rs
+```
 
 On macOS or Linux, run:
 

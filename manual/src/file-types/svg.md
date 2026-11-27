@@ -1,5 +1,8 @@
 # SVG
 
+Static SVG previews use native terminal graphics in `auto` mode when supported. Animated SVG
+playback uses glyph rendering. Use `--no-svg-anim` to view a static preview.
+
 SVG files (`.svg`) contain vector graphics. peek rasterizes them with
 [resvg](https://github.com/RazrFalcon/resvg) and then renders the result as ASCII art.
 

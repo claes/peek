@@ -96,7 +96,11 @@ impl Mode for HexMode {
             lines.push(format_row(ctx.peek_theme, row_off, row, bpr, mark));
         }
         let total = lines.len();
-        Ok(Window { lines, total })
+        Ok(Window {
+            bitmap: None,
+            lines,
+            total,
+        })
     }
 
     /// Stream the full file to the print sink. Reading in 4 KB-sized

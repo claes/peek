@@ -1,3 +1,5 @@
+//! Bounded terminal exchanges, including background detection via OSC 11.
+//! Graphics callers reuse the transport with their own protocol parser.
 //! Query the terminal emulator for its background color via the OSC 11
 //! escape sequence, so peek can pick a light or dark default theme that
 //! matches the surrounding terminal.
@@ -58,6 +60,13 @@ pub fn background_color_cached() -> Option<Rgb> {
 /// or the reply can't be parsed. See the module docs for the protocol.
 #[cfg(unix)]
 pub fn query_background_color() -> Option<Rgb> {
+    parse_osc11(&query_control(b"\x1b]11;?\x07", reply_complete)?)
+}
+
+/// Run one bounded terminal exchange without leaving a background reader.
+/// The caller owns protocol parsing; this module owns raw mode and I/O.
+#[cfg(unix)]
+pub fn query_control(query: &[u8], mut complete: impl FnMut(&[u8]) -> bool) -> Option<Vec<u8>> {
     use std::fs::OpenOptions;
     use std::io::{Read, Write};
     use std::os::unix::io::AsRawFd;
@@ -78,7 +87,7 @@ pub fn query_background_color() -> Option<Rgb> {
 
     // OSC 11 background-color query, BEL-terminated (the widely supported
     // form; we also accept an ST-terminated reply when reading).
-    tty.write_all(b"\x1b]11;?\x07").ok()?;
+    tty.write_all(query).ok()?;
     tty.flush().ok()?;
 
     let mut buf = Vec::with_capacity(64);
@@ -93,14 +102,20 @@ pub fn query_background_color() -> Option<Rgb> {
             Ok(0) => break,
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
-                if reply_complete(&buf) {
+                if complete(&buf) || buf.len() >= 4096 {
                     break;
                 }
             }
             Err(_) => break,
         }
     }
-    parse_osc11(&buf)
+    Some(buf)
+}
+
+/// Terminal exchanges are conservative on platforms without bounded tty I/O.
+#[cfg(not(unix))]
+pub fn query_control(_query: &[u8], _complete: impl FnMut(&[u8]) -> bool) -> Option<Vec<u8>> {
+    None
 }
 
 #[cfg(not(unix))]

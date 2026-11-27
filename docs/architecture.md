@@ -488,6 +488,25 @@ invalidates the line cache of every mode, so the UI repaints in the new encoding
 replaces syntect's `as_24_bit_terminal_escaped`, which always emits 24-bit color, and routes the
 output through `StyleMode::fg_seq`.
 
+## Native terminal graphics
+
+The foundation screen layer uses `ratatui` with its `crossterm` backend. Existing modes still
+produce styled rows. `screen_text` converts peek-generated SGR through the shared theme tokenizer
+and caches rows. Sanitization remains in each producer. Graphics escape payloads bypass text
+conversion.
+
+`BitmapFrame` carries shared RGBA pixels, dimensions, the cell rectangle, and the chosen protocol.
+`Window` and `PagedRender` can carry it alongside text. The bin caches the render result without
+owning protocol objects. `screen_graphics` owns capability detection and a single active encoded
+`ratatui-image` protocol. It deletes owned Kitty uploads when replaced or dropped.
+
+`ImageView` and the shared paged-image helper crop the source before encoding. Native intermediates
+stay viewport-sized and have a 4096-pixel maximum axis. File readers retain their existing source
+caches and input guards. Unsupported requests and encoding failures degrade to glyph rendering.
+Capability queries use the library's query generator and response parser over the input layer's
+bounded terminal exchange. This avoids leaving a background stdin reader after a detection timeout.
+Print output remains separate and never queries graphics capabilities.
+
 ## Image rendering pipeline
 
 ```

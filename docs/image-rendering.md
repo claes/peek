@@ -1,7 +1,29 @@
 # Image rendering
 
-peek renders images by matching each terminal cell to a glyph drawn in two colors. This doc covers
-the algorithm, the rendering modes, and how to regenerate the glyph atlas.
+peek displays static bitmap views through `ratatui-image` when your terminal supports Kitty, Sixel,
+or iTerm2. Other terminals, print output, plain mode, and multiplexer sessions use glyph rendering.
+This document describes native output and the glyph algorithm.
+
+## Native graphics
+
+The screen layer owns protocol detection, encoding, and cleanup. File-type modes return immutable
+RGBA pixels and a destination cell rectangle through `Window` or `PagedRender`. The session caches
+that result. The screen retains only the active encoded image. Status updates reuse both caches.
+
+The renderer uses the existing fit and zoom geometry to crop a source pixel region, then resizes
+that crop to the pixel dimensions of the viewport. Each output axis is capped at 4096 pixels, with
+aspect preserved. Margins, background composition, grayscale, and reduced palettes apply before
+encoding. Input budgets and decoder allocation limits still apply independently.
+
+This path serves raster images, static SVG, PDF, CBZ, EPS/PostScript, audio covers, Keynote
+previews, and font specimens. Animations and EPUB chapter covers use glyphs. PDF text overlays also
+use glyphs until you turn the overlay off.
+
+The default `--image-mode auto` selects the detected protocol. You can request `kitty`, `sixel`, or
+`iterm2`. An unavailable request produces a warning and falls back to `full`. Explicit glyph modes
+continue to work. The library's Kitty placeholders support at most 297 cells on each axis. Larger
+Kitty viewports produce a warning and fall back to glyphs. Native graphics do not change `--print`
+or redirected output.
 
 ## Algorithm
 
@@ -63,7 +85,7 @@ space such as LAB would be more accurate but slower. The visual difference is ma
 
 ## Rendering modes (`--image-mode`)
 
-### `full` (default)
+### `full` (glyph fallback)
 
 This mode uses the whole glyph atlas:
 

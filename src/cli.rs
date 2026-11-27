@@ -93,8 +93,8 @@ pub struct Args {
     #[arg(short = 'w', long, default_value = "0", hide_short_help = true)]
     pub width: u32,
 
-    /// Image rendering mode: "full" (all glyphs), "block" (blocks + punctuation), "geo" (blocks + lines only), "ascii" (legacy density ramp), "contour" (Sobel edge line-art)
-    #[arg(short = 'm', long, default_value = "full", value_parser = ["full", "block", "geo", "ascii", "contour"], hide_short_help = true)]
+    /// Image rendering mode: "auto" (native graphics when supported), "kitty", "sixel", "iterm2", "full" (all glyphs), "block" (blocks + punctuation), "geo" (blocks + lines only), "ascii" (legacy density ramp), "contour" (Sobel edge line-art)
+    #[arg(short = 'm', long, default_value = "auto", value_parser = ["auto", "kitty", "sixel", "iterm2", "full", "block", "geo", "ascii", "contour"], hide_short_help = true)]
     pub image_mode: String,
 
     /// Edge density target for contour mode (fraction of pixels marked as edges, 0.01..0.5)

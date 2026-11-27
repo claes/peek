@@ -168,3 +168,14 @@ grep -rn 'Budget::Unbounded' crates src
 The `&str` reason of every hit must show that the read is bounded by construction. The original
 audit of about 44 sites that introduced this rule is done. New whole-file reads get the gate by
 construction.
+
+## Native graphics buffers
+
+Native rendering crops a visible source region and resizes it to terminal pixel dimensions. A
+4096-pixel maximum axis bounds the RGBA output to 64 MiB. The encoder can allocate additional
+protocol buffers. The screen retains one encoded image and releases replaced Kitty uploads. Session
+render results retain shared bitmap buffers, but do not retain protocol objects.
+
+This output bound does not limit source decoding. Existing file and non-file image guards remain in
+force. PDF keeps one source page at a 4096-pixel target width. A portrait page can exceed that
+height. Zoom does not allocate a full enlarged page.

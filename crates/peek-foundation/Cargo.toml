@@ -25,6 +25,10 @@ peek-foundation-derive = { workspace = true }
 anyhow = { workspace = true }
 bytes = { workspace = true }
 crossterm = { workspace = true }
+ratatui = { workspace = true }
+ratatui-crossterm = { workspace = true }
+ratatui-image = { workspace = true }
+image = { workspace = true }
 regex = { workspace = true }
 syntect = { workspace = true }
 unicode-width = { workspace = true }

@@ -47,7 +47,7 @@ event loop), so a bug parsing hostile bytes can't reach process/terminal control
 crates/
   peek-io/          input foundation. InputSource (File/Memory/FileRange/TempFile) + ByteSource +
                     LineSource (streaming, anchor-indexed) + ByteStream; single-stream codecs
-                    (gz/bz2/xz/zst/lz4/br); stdin + /dev/tty reopen; limits (memory budget
+                    (gz/bz2/xz/zst/lz4/br); stdin + /dev/tty reopen; term_query (bounded terminal exchanges); limits (memory budget
                     classes). Depends on nothing in-tree.
   peek-detect/      file-type detection. FileType + per-type format enums + magic/extension/
                     content-sniff (detect.rs) + mime + transparent decompress-redetect. One
@@ -62,8 +62,9 @@ crates/
     viewer/         Mode trait + ModeId + RenderCtx + ExtractTarget; modes/ (shared modes: content/
                     pretty_view/gutter/hex/info/about/help/rendered_text<R>); listing/ (ListingMode over
                     ListSource — TreeListSource for TOCs, directory listing); table/ (TableMode +
-                    RowsTableMode via RowSource); ui/ (Action/ScreenBuffer/Prompt/styled/status/
-                    term); image_render (ImageConfig/ImageMode/zoom/scroll/ZoomPanState); paged
+                    RowsTableMode via RowSource); ui/ (Action/ScreenBuffer [Ratatui output]/screen_text [SGR adapter]/
+                    screen_graphics [ratatui-image cache + cleanup]/Prompt/styled/status/
+                    term); image_render (ImageConfig/ImageMode/BitmapFrame/GraphicsCapabilities/zoom/scroll/ZoomPanState); paged
                     (PagedImageMode<R>); search; wrap_scroll; cell_size; highlight; logo_anim.
                     NB: compose_modes/ViewerState/event loop are NOT here — bin's session layer.
     info/           FileInfo + InfoExtras trait + Extras; render/ (trait dispatch, themed) + json

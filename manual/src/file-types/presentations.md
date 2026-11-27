@@ -1,5 +1,9 @@
 # Presentations
 
+Keynote embedded previews use native terminal graphics in `auto` mode when supported. This displays
+the embedded preview. It does not add full slide rendering. PowerPoint and OpenDocument slide text
+views are unchanged.
+
 PowerPoint files in Office Open XML format (`.pptx`, `.pptm`, and `.ppsx`) and OpenDocument
 Presentation files (`.odp`) open as **text, one slide at a time**. Apple Keynote files (`.key`) open
 as a **preview**.

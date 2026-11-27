@@ -1,5 +1,9 @@
 # PDF and Adobe Illustrator
 
+PDF pages use native terminal graphics in `auto` mode when supported. The reconstructed-text overlay
+temporarily uses glyph rendering. Turning the overlay off restores native graphics. The separate
+text view is unchanged.
+
 peek opens `.pdf` files with [Pdfium](https://pdfium.googlesource.com/pdfium/), the PDF library from
 Google. peek loads Pdfium at run time from the `libpdfium.*` file that ships with peek, so you don't
 need to install it on your system.
@@ -18,7 +22,7 @@ To cycle through the modes, press Tab.
 ### Read
 
 **Read** is the default mode. It shows a paged image render. peek rasterizes each page with Pdfium
-and renders it as ASCII through the shared image pipeline.
+and displays it through the shared image pipeline, using native graphics when supported.
 
 - To step to the next or previous page, press `n` or `p`. The status line shows `page X/Y`.
 - To zoom and pan, use the standard keys. For details, see [Zoom and pan](../viewer/zoom-pan.md).

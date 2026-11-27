@@ -432,6 +432,7 @@ fn render_inline_image(
     let img = image::load_from_memory(&bytes)?;
     let mut config = base_config;
     config.style_mode = style_mode;
+    config.mode = config.mode.glyph_fallback();
     let term = cell_size::term_size(term_cols, paged::pipe_rows(term_rows));
     let prep = prepare_decoded(img, &config, term);
     let window = GridWindow::full(prep.cols, prep.rows);
@@ -484,6 +485,7 @@ mod tests {
 
     fn make_ctx<'a>(file_info: &'a FileInfo, peek_theme: &'a PeekTheme) -> RenderCtx<'a> {
         RenderCtx {
+            graphics: Default::default(),
             file_info,
             theme_name: PeekThemeName::IdeaDark,
             peek_theme,

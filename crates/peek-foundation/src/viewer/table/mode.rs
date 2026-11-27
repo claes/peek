@@ -194,6 +194,7 @@ impl Mode for TableMode {
             lines.push(clip(&self.body_line(idx, theme), h, cols));
         }
         Ok(Window {
+            bitmap: None,
             lines,
             total: self.body_plain.len(),
         })

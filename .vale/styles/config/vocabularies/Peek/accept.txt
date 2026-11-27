@@ -108,3 +108,5 @@ SQLCipher
 combinators
 [Tt]odos?
 [Rr]asteri[sz]ers?
+Sixel
+tmux

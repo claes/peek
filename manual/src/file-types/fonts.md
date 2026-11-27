@@ -1,8 +1,11 @@
 # Fonts
 
+Font specimens use native terminal graphics in `auto` mode when supported. Face selection and zoom
+retain the existing specimen rasterization behavior.
+
 TrueType and OpenType font files open in a **specimen view**. This view rasterizes a sample sentence
-through the font and renders it with peek's ASCII image pipeline. The **Info** section decodes every
-standard OpenType metadata table.
+through the font and displays the resulting bitmap. The **Info** section decodes every standard
+OpenType metadata table.
 
 ```sh
 peek Lobster-Regular.ttf

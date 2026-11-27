@@ -229,6 +229,7 @@ impl Mode for ListingMode {
             .map(|l| slice_styled_h(l, self.h_scroll, ctx.term_cols))
             .collect();
         Ok(Window {
+            bitmap: None,
             lines,
             total: self.meta.len(),
         })

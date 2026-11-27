@@ -1,23 +1,11 @@
-//! PDF page renderer: rasterizes one page via Pdfium and ASCII-renders
-//! the visible viewport through the shared image pipeline. Plugged
-//! into the generic [`crate::viewer::paged::PagedImageMode`].
+//! Rasterize PDF pages for native graphics or glyph output through the
+//! shared paged-image renderer. A single source bitmap and positioned-word
+//! cache keep retention independent of document length.
 //!
-//! Same shape as [`crate::types::comic::cbz::CbzPageRenderer`]: the
-//! decoded native-resolution-ish bitmap is cached per page, and each
-//! render crops only the viewport's pixel ROI from it. The Pdfium
-//! rasterisation runs at a fixed high source DPI (capped at Pdfium's
-//! 4096-pixel render ceiling) so ROI crops at zoom > 1 stay sharp
-//! through the typical zoom range. Beyond the source DPI the viewport
-//! upscales pixels rather than re-rasterising; pushing the source
-//! higher than the cap would need either a smaller cache footprint
-//! per page or Pdfium's clip-rect render API to skip the rest of the
-//! page entirely. Single-slot caches (the bitmap, and a matching slot
-//! for the text layer's positioned words) mean stepping `n` / `p`
-//! evicts the prior page — bounded memory regardless of document
-//! length. Also hosts the lazily-probed "has a text layer" flag that
-//! gates the overlay toggle, and the `render_page` step that splices
-//! the reconstructed-text overlay over the rendered lines when it's
-//! on.
+//! Pdfium renders at a fixed 4096-pixel target width. Portrait pages can
+//! be taller. Zoom crops this source rather than allocating an enlarged
+//! page, so detail beyond the source resolution uses interpolation.
+//! The reconstructed-text overlay uses glyph output and its cached words.
 
 use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
@@ -31,10 +19,9 @@ use crate::types::image::paged_render::{render_image_window, render_image_window
 use crate::types::image::pipeline::ImageConfig;
 use crate::viewer::paged::{PageRenderer, PagedRender, RenderArgs, image_placeholder};
 
-/// Pdfium's hard ceiling on render bitmap width / height. Pushing the
-/// source higher than this is rejected; staying at the cap is the
-/// sharpest viable render.
-const PDFIUM_RENDER_CAP_PX: u32 = 4096;
+/// Source raster target width. Portrait pages can be taller than this;
+/// the single-page cache bounds retention, not both source dimensions.
+const PDF_SOURCE_WIDTH_PX: u32 = 4096;
 
 pub(crate) struct PdfPageRenderer {
     doc: Doc,
@@ -78,7 +65,7 @@ impl PdfPageRenderer {
         {
             return Ok(Arc::clone(&c.bitmap));
         }
-        let img = self.doc.render_page(idx, PDFIUM_RENDER_CAP_PX)?;
+        let img = self.doc.render_page(idx, PDF_SOURCE_WIDTH_PX)?;
         let img = Arc::new(img);
         *self.cached.borrow_mut() = Some(CachedPage {
             idx,
@@ -188,6 +175,7 @@ mod tests {
 
     fn args(zoom: f32, text_overlay: bool) -> RenderArgs {
         RenderArgs {
+            graphics: Default::default(),
             term: TermSize {
                 cols: 100,
                 rows: 50,
@@ -264,5 +252,57 @@ mod tests {
             .filter(|w| w.text.len() >= 6)
             .any(|w| joined.contains(&w.text));
         assert!(!hit, "plain render unexpectedly contains text-layer words");
+
+        // Keep native and glyph coverage in the same test because Pdfium
+        // uses process-wide state that cannot be exercised concurrently.
+        let mut native_config = config();
+        native_config.mode = ImageMode::Auto;
+        native_config.style_mode = StyleMode::TrueColor;
+        let mut native_args = args(2.0, false);
+        native_args.style_mode = StyleMode::TrueColor;
+        native_args.graphics = crate::viewer::image_render::GraphicsCapabilities {
+            preferred: Some(ImageMode::Kitty),
+            kitty: true,
+            cell_width: 10,
+            cell_height: 20,
+            ..Default::default()
+        };
+        let native = renderer
+            .render_page(1, native_config, native_args, &mut warnings)
+            .expect("native PDF");
+        let bitmap = native.bitmap.expect("PDF pixels");
+        assert!(bitmap.width <= 4096 && bitmap.height <= 4096);
+        assert!(bitmap.cols <= 100 && bitmap.rows <= 50);
+        let first = renderer.page_bitmap(1).expect("source");
+        let cached = renderer.page_bitmap(1).expect("cached source");
+        assert!(Arc::ptr_eq(&first, &cached));
+        assert_eq!(first.width(), PDF_SOURCE_WIDTH_PX);
+        assert!(
+            first.height() > first.width(),
+            "portrait height is not capped to the target width"
+        );
+        drop((first, cached));
+        native_args.text_overlay = true;
+        let overlay = renderer
+            .render_page(1, native_config, native_args, &mut warnings)
+            .expect("overlay");
+        assert!(overlay.bitmap.is_none() && !overlay.lines.is_empty());
+        native_args.text_overlay = false;
+        native_args.scroll_y = 10;
+        let panned = renderer
+            .render_page(1, native_config, native_args, &mut warnings)
+            .expect("pan");
+        assert!(panned.bitmap.is_some());
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+        let failed = renderer
+            .render_page(
+                renderer.page_count() + 1,
+                native_config,
+                native_args,
+                &mut warnings,
+            )
+            .expect("placeholder");
+        assert!(failed.bitmap.is_none());
+        assert!(!warnings.is_empty());
     }
 }

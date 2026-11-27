@@ -189,7 +189,11 @@ impl<R: TextRenderer> Mode for RenderedTextMode<R> {
         let total = lines.len();
         let mut win = slice_window(lines, scroll, rows);
         search::overlay_window(&mut win, scroll, self.search.as_ref(), ctx.peek_theme);
-        Ok(Window { lines: win, total })
+        Ok(Window {
+            bitmap: None,
+            lines: win,
+            total,
+        })
     }
 
     fn total_lines(&self) -> Option<usize> {

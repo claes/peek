@@ -86,9 +86,13 @@ impl Mode for AnimationMode {
     fn render_window(&mut self, ctx: &RenderCtx, _scroll: usize, _rows: usize) -> Result<Window> {
         let term = self.view.prepare_term(ctx);
         let frame = &self.frames[self.anim.current];
-        let prep = render::prepare_decoded(frame.image.clone(), &self.view.config, term);
+        let prep = render::prepare_decoded(frame.image.clone(), &self.view.render_config(), term);
         self.last_bounds = Some(self.view.view_bounds(&prep, term));
         Ok(self.view.render_prepared(&prep, term))
+    }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.view.take_warnings()
     }
 
     fn rerender_on_resize(&self) -> bool {

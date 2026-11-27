@@ -1,5 +1,5 @@
 //! CBZ page renderer: decodes one image page out of the ZIP container
-//! and ASCII-renders the visible viewport through the shared image
+//! and renders native pixels or glyphs through the shared image
 //! pipeline. Plugged into the generic
 //! [`crate::viewer::paged::PagedImageMode`]. The native-resolution
 //! decoded bitmap is cached per page; each render crops only the
@@ -56,12 +56,14 @@ impl CbzPageRenderer {
     /// on failure without poisoning the cache.
     fn decoded_source(&self, idx: usize) -> Result<Arc<DynamicImage>> {
         // Hit: promote to most-recently-used and clone out.
-        if let Some(pos) = self.decoded.borrow().iter().position(|(i, _)| *i == idx) {
+        {
             let mut cache = self.decoded.borrow_mut();
-            let entry = cache.remove(pos);
-            let img = Arc::clone(&entry.1);
-            cache.push(entry);
-            return Ok(img);
+            if let Some(pos) = cache.iter().position(|(i, _)| *i == idx) {
+                let entry = cache.remove(pos);
+                let img = Arc::clone(&entry.1);
+                cache.push(entry);
+                return Ok(img);
+            }
         }
         let page = &self.pages[idx];
         let mut zip = package::open_zip(&self.source)?;
@@ -129,6 +131,7 @@ mod tests {
 
     fn args(zoom: ZoomLevel) -> RenderArgs {
         RenderArgs {
+            graphics: Default::default(),
             term: TermSize {
                 cols: 80,
                 rows: 40,

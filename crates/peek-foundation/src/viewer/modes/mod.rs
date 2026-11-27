@@ -114,6 +114,8 @@ impl Handled {
 /// or `usize::MAX` for non-interactive (pipe) rendering where output is
 /// unbounded vertically.
 pub struct RenderCtx<'a> {
+    /// Session capabilities; empty for print output and glyph-only views.
+    pub graphics: crate::viewer::image_render::GraphicsCapabilities,
     pub file_info: &'a FileInfo,
     pub theme_name: PeekThemeName,
     pub peek_theme: &'a PeekTheme,
@@ -130,6 +132,7 @@ impl<'a> RenderCtx<'a> {
     /// frame or paged image doesn't dominate piped output.
     pub fn capped_for_image_pipe(&self) -> RenderCtx<'a> {
         RenderCtx {
+            graphics: Default::default(),
             file_info: self.file_info,
             theme_name: self.theme_name,
             peek_theme: self.peek_theme,
@@ -149,6 +152,8 @@ impl<'a> RenderCtx<'a> {
 /// the full-source line count and drives scroll math (max_scroll, the
 /// `Bottom` jump, status-line position).
 pub struct Window {
+    /// Visible native pixels, encoded only by the interactive screen.
+    pub bitmap: Option<crate::viewer::image_render::BitmapFrame>,
     pub lines: Vec<String>,
     pub total: usize,
 }

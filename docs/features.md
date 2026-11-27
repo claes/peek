@@ -2003,6 +2003,14 @@ scrolling. `Enter` opens the value of the row, and `e` saves it.
 The help screen (`h`) is the authoritative in-app reference. All bindings derive from a single
 source, `crates/peek-foundation/src/viewer/ui/keys.rs::Action::bindings`.
 
+## Native terminal graphics ✅
+
+Static images, SVG, PDF, CBZ, EPS/PostScript, audio covers, Keynote previews, and font specimens use
+`ratatui-image` with Kitty, Sixel, or iTerm2 when supported. `--image-mode auto` is the default.
+Explicit protocol requests fall back to glyphs with a warning when unavailable. Existing image
+controls and color modes apply to native output. Printing, plain mode, multiplexers, animations,
+EPUB chapter covers, and PDF reconstructed-text overlays retain glyph rendering.
+
 ## Color and rendering
 
 ### Theme selection ✅

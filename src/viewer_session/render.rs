@@ -4,8 +4,6 @@
 //! caller-side scroll math for modes that don't own scroll, resize
 //! invalidation, and the final `draw` to the terminal.
 
-use std::io;
-
 use anyhow::Result;
 use peek_foundation::viewer::modes::{ModeId, RenderCtx};
 use peek_foundation::viewer::ui::{content_rows, terminal_cols};
@@ -18,6 +16,7 @@ use super::state::ViewerState;
 /// used as the cache key. `total` is the full-source line count so
 /// scroll math (max_scroll, Bottom jump) doesn't need to re-render.
 pub(crate) struct RenderedView {
+    pub(super) bitmap: Option<peek_foundation::viewer::image_render::BitmapFrame>,
     pub(super) lines: Vec<String>,
     pub(super) scroll_at: usize,
     pub(super) rows_at: usize,
@@ -197,11 +196,13 @@ impl ViewerState {
         // `peek_theme` lives on `self`, not on the frame, so the two
         // disjoint accesses don't alias.
         let peek_theme = self.peek_theme.clone();
+        let graphics = self.screen.capabilities();
         let f = self.frame_mut();
         let active = f.active;
         let scroll = f.scroll[active];
         let window = {
             let ctx = RenderCtx {
+                graphics,
                 file_info: &f.file_info,
                 theme_name,
                 peek_theme: &peek_theme,
@@ -228,6 +229,7 @@ impl ViewerState {
             f.views[idx] = None;
         }
         Ok(RenderedView {
+            bitmap: window.bitmap,
             lines: window.lines,
             scroll_at: scroll,
             rows_at: rows,
@@ -278,6 +280,7 @@ impl ViewerState {
                 .is_none_or(|v| v.total != n);
             if needs_seed {
                 self.frame_mut().views[active] = Some(RenderedView {
+                    bitmap: None,
                     lines: Vec::new(),
                     scroll_at: usize::MAX,
                     rows_at: content_rows(),
@@ -331,12 +334,22 @@ impl ViewerState {
     // Drawing
     // ---------------------------------------------------------------------
 
-    pub(crate) fn draw(&mut self, stdout: &mut io::Stdout, status: &str) -> Result<()> {
-        let reset_bytes = self.peek_theme.style_mode.reset_bytes();
+    /// False asks the caller to regenerate content and status after a graphics fallback.
+    pub(crate) fn draw(&mut self, status: &str) -> Result<bool> {
         // Borrow `frames` by field (not via `self.frame()`) so the
         // borrow stays disjoint from `&mut self.screen` below.
         let f = self.frames.last().expect("non-empty stack");
         let lines: &[String] = f.views[f.active].as_ref().map_or(&[], |v| &v.lines);
-        self.screen.draw(stdout, lines, status, reset_bytes)
+        let bitmap = f.views[f.active].as_ref().and_then(|v| v.bitmap.as_ref());
+        match self.screen.draw(lines, bitmap, status) {
+            Err(error) if self.screen.recover_encoding_failure() => {
+                let warning = format!("native image rendering failed: {error:#}; using glyphs");
+                self.frame_mut().file_info.warnings.push(warning.clone());
+                self.flash = Some(warning);
+                self.invalidate_all_views();
+                Ok(false)
+            }
+            result => result.map(|()| true),
+        }
     }
 }

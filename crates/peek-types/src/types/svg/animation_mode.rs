@@ -135,7 +135,7 @@ impl SvgAnimationMode {
                 svg_text.as_bytes(),
                 self.model.width_px,
                 self.model.height_px,
-                &self.view.config,
+                &self.view.render_config(),
                 term,
                 zoom_bucket,
             )?;
@@ -172,6 +172,10 @@ impl Mode for SvgAnimationMode {
         self.prepare_current(term)?;
         let (_, prep) = self.cache.back().expect("prepare_current pushed");
         Ok(self.view.render_prepared(prep, term))
+    }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.view.take_warnings()
     }
 
     fn rerender_on_resize(&self) -> bool {

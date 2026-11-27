@@ -485,7 +485,7 @@ fn composite_onto(img: &DynamicImage, bg_fn: &dyn Fn(u32, u32) -> [u8; 3]) -> Dy
 }
 
 /// Apply alpha compositing with the given background mode.
-fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicImage {
+pub(crate) fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicImage {
     if !has_alpha(&img) && bg == Background::Auto {
         return img;
     }
@@ -502,11 +502,12 @@ fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicImage {
 /// (zoom = 1) cell grid — the fast path for `ImageView::render_prepared`
 /// when zoom = 1. `source` is the post-margin native-resolution image
 /// *before* alpha compositing; the zoom > 1 path crops the matching
-/// pixel ROI from it, then composites only that crop. Keeping `source`
+/// pixel ROI from it, then composites only that crop. Native preparation
+/// omits `composited` because it renders directly from source pixels. Keeping `source`
 /// pre-composite means animation prep stays cheap — compositing a
 /// full-res alpha frame every tick would be the dominant cost otherwise.
 pub struct PreparedImage {
-    pub composited: DynamicImage,
+    pub composited: Option<DynamicImage>,
     pub source: DynamicImage,
     pub cols: u32,
     pub rows: u32,
@@ -526,8 +527,16 @@ pub fn prepare_decoded(img: DynamicImage, config: &ImageConfig, term: TermSize) 
     let img = add_margin(img, config.margin);
     let (img_w, img_h) = img.dimensions();
     let (cols, rows) = compute_grid(img_w, img_h, term, config.width, config.fit);
+    if config.mode.is_native() {
+        return PreparedImage {
+            source: img,
+            composited: None,
+            cols,
+            rows,
+        };
+    }
 
-    let (px_w, px_h) = match config.mode {
+    let (px_w, px_h) = match config.mode.glyph_fallback() {
         ImageMode::Ascii => (cols, rows),
         _ => (cols * CELL_W, rows * CELL_H),
     };
@@ -535,7 +544,7 @@ pub fn prepare_decoded(img: DynamicImage, config: &ImageConfig, term: TermSize) 
     let composited = composite_with_bg(resized, config.background);
 
     PreparedImage {
-        composited,
+        composited: Some(composited),
         source: img,
         cols,
         rows,
@@ -603,7 +612,7 @@ pub(crate) fn render_prepared_zoomed(
         // cheap; composite the small viewport-sized crop here.
         composite_with_bg(resized, config.background)
     };
-    let lines = match config.mode {
+    let lines = match config.mode.glyph_fallback() {
         ImageMode::Ascii => {
             let target = resize_to(viewport_cols, viewport_rows);
             render_density(
@@ -626,7 +635,13 @@ pub(crate) fn render_prepared_zoomed(
                 config.style_mode,
             )
         }
-        ImageMode::Full | ImageMode::Block | ImageMode::Geo => {
+        ImageMode::Auto
+        | ImageMode::Kitty
+        | ImageMode::Sixel
+        | ImageMode::Iterm2
+        | ImageMode::Full
+        | ImageMode::Block
+        | ImageMode::Geo => {
             let target = resize_to(viewport_cols * CELL_W, viewport_rows * CELL_H);
             render_block_color(
                 &target,
@@ -658,16 +673,30 @@ pub fn render_prepared(
     config: &ImageConfig,
     window: GridWindow,
 ) -> Vec<String> {
-    match config.mode {
-        ImageMode::Ascii => render_density(
-            &prep.composited,
-            prep.cols,
-            prep.rows,
-            window,
-            config.style_mode,
-        ),
+    // Native preparation omits the glyph intermediate. Keep this public
+    // fallback valid even when a caller switches rendering strategies.
+    let fallback;
+    let composited = if let Some(image) = &prep.composited {
+        image
+    } else {
+        let (w, h) = if config.mode == ImageMode::Ascii {
+            (prep.cols, prep.rows)
+        } else {
+            (prep.cols * CELL_W, prep.rows * CELL_H)
+        };
+        fallback = composite_with_bg(
+            prep.source
+                .resize_exact(w, h, image::imageops::FilterType::Lanczos3),
+            config.background,
+        );
+        &fallback
+    };
+    match config.mode.glyph_fallback() {
+        ImageMode::Ascii => {
+            render_density(composited, prep.cols, prep.rows, window, config.style_mode)
+        }
         ImageMode::Contour => {
-            let edges = super::contour::detect_edges(&prep.composited, config.edge_density);
+            let edges = super::contour::detect_edges(composited, config.edge_density);
             render_contour(
                 &edges,
                 prep.cols,
@@ -677,8 +706,14 @@ pub fn render_prepared(
                 config.style_mode,
             )
         }
-        ImageMode::Full | ImageMode::Block | ImageMode::Geo => render_block_color(
-            &prep.composited,
+        ImageMode::Auto
+        | ImageMode::Kitty
+        | ImageMode::Sixel
+        | ImageMode::Iterm2
+        | ImageMode::Full
+        | ImageMode::Block
+        | ImageMode::Geo => render_block_color(
+            composited,
             prep.cols,
             prep.rows,
             window,
@@ -790,7 +825,7 @@ fn prepare_svg_inner(
     let (cols, rows) = compute_grid(padded_w, padded_h, term, config.width, config.fit);
 
     let bucket = zoom_bucket.max(1);
-    let (base_px_w, base_px_h) = match config.mode {
+    let (base_px_w, base_px_h) = match config.mode.glyph_fallback() {
         ImageMode::Ascii => (cols, rows),
         _ => (cols * CELL_W, rows * CELL_H),
     };
@@ -825,14 +860,16 @@ fn prepare_svg_inner(
     // base dims. When the source bitmap is bucket-upscaled, resize it
     // down for the composite. Skip the resize at bucket = 1 — the
     // source already matches the base grid.
-    let composited_pre = if bucket == 1 {
-        pre_composite.clone()
+    let composited = if config.mode.is_native() {
+        None
     } else {
-        let resized =
-            pre_composite.resize_exact(base_px_w, base_px_h, image::imageops::FilterType::Lanczos3);
-        DynamicImage::ImageRgba8(resized.to_rgba8())
+        let resized = if bucket == 1 {
+            pre_composite.clone()
+        } else {
+            pre_composite.resize_exact(base_px_w, base_px_h, image::imageops::FilterType::Lanczos3)
+        };
+        Some(composite_with_bg(resized, config.background))
     };
-    let composited = composite_with_bg(composited_pre, config.background);
 
     Ok(PreparedImage {
         source: pre_composite,

@@ -61,6 +61,10 @@ clap_complete = "4"
 
 # Terminal handling and colors
 crossterm = "0.29"
+ratatui = { version = "0.30.1", default-features = false, features = ["crossterm"] }
+# Enable Kitty placement IDs without enabling unrelated terminal backends.
+ratatui-crossterm = { version = "0.1.2", default-features = false, features = ["crossterm_0_29", "underline-color"] }
+ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
 
 # Regex engine for interactive search (linear-time, no catastrophic backtracking)
 regex = "1"
