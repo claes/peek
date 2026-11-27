@@ -105,6 +105,7 @@ impl ScreenBuffer {
                 terminal.clear()?;
             }
             let encoded = self.graphics.encoded.as_ref();
+            let _timing = crate::viewer::profile::PdfTimer::start("terminal_write");
             terminal.draw(|frame| render_frame(frame, &self.lines, &self.status.line, encoded))?;
         }
         Ok(())

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use image::{DynamicImage, GenericImageView};
 use peek_io::InputSource;
@@ -508,7 +510,7 @@ pub(crate) fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicIma
 /// full-res alpha frame every tick would be the dominant cost otherwise.
 pub struct PreparedImage {
     pub composited: Option<DynamicImage>,
-    pub source: DynamicImage,
+    pub source: Arc<DynamicImage>,
     pub cols: u32,
     pub rows: u32,
 }
@@ -524,7 +526,20 @@ pub fn prepare_raster(
 
 /// Run margin → resize → composite on an already-decoded image.
 pub fn prepare_decoded(img: DynamicImage, config: &ImageConfig, term: TermSize) -> PreparedImage {
-    let img = add_margin(img, config.margin);
+    prepare_shared(Arc::new(img), config, term)
+}
+
+/// Prepare shared source pixels without copying them when no padding is needed.
+pub fn prepare_shared(
+    img: Arc<DynamicImage>,
+    config: &ImageConfig,
+    term: TermSize,
+) -> PreparedImage {
+    let img = if config.margin == 0 {
+        img
+    } else {
+        Arc::new(add_margin(Arc::unwrap_or_clone(img), config.margin))
+    };
     let (img_w, img_h) = img.dimensions();
     let (cols, rows) = compute_grid(img_w, img_h, term, config.width, config.fit);
     if config.mode.is_native() {
@@ -872,7 +887,7 @@ fn prepare_svg_inner(
     };
 
     Ok(PreparedImage {
-        source: pre_composite,
+        source: Arc::new(pre_composite),
         composited,
         cols,
         rows,
@@ -883,6 +898,33 @@ fn prepare_svg_inner(
 mod tests {
     use super::*;
     use crate::viewer::cell_size;
+
+    #[test]
+    fn native_preparation_shares_unpadded_pixels() {
+        let source = Arc::new(DynamicImage::new_rgba8(64, 96));
+        let config = ImageConfig {
+            mode: ImageMode::Kitty,
+            width: 0,
+            background: Background::White,
+            margin: 0,
+            style_mode: StyleMode::TrueColor,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        };
+        let prep = prepare_shared(Arc::clone(&source), &config, cell_size::term_size(80, 40));
+        assert!(Arc::ptr_eq(&source, &prep.source));
+        assert!(prep.composited.is_none());
+        let padded = prepare_shared(
+            Arc::clone(&source),
+            &ImageConfig {
+                margin: 2,
+                ..config
+            },
+            cell_size::term_size(80, 40),
+        );
+        assert!(!Arc::ptr_eq(&source, &padded.source));
+        assert_eq!((padded.source.width(), padded.source.height()), (68, 100));
+    }
 
     #[test]
     fn extreme_aspect_grid_is_clamped_and_proportionate() {

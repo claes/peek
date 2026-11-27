@@ -182,6 +182,7 @@ fn capabilities(responses: &[Response], blacklist: bool) -> GraphicsCapabilities
 }
 
 fn encode(frame: &BitmapFrame) -> Result<Encoded> {
+    let _timing = crate::viewer::profile::PdfTimer::start("protocol_encode");
     anyhow::ensure!(
         frame.width > 0 && frame.height > 0 && frame.width <= 4096 && frame.height <= 4096,
         "native image exceeds the viewport pixel budget"

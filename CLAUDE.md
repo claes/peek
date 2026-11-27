@@ -64,7 +64,7 @@ crates/
                     ListSource — TreeListSource for TOCs, directory listing); table/ (TableMode +
                     RowsTableMode via RowSource); ui/ (Action/ScreenBuffer [Ratatui output]/screen_text [SGR adapter]/
                     screen_graphics [ratatui-image cache + cleanup]/Prompt/styled/status/
-                    term); image_render (ImageConfig/ImageMode/BitmapFrame/GraphicsCapabilities/zoom/scroll/ZoomPanState); paged
+                    term); profile (opt-in debug pipeline timings); image_render (ImageConfig/ImageMode/BitmapFrame/GraphicsCapabilities/zoom/scroll/ZoomPanState); paged
                     (PagedImageMode<R>); search; wrap_scroll; cell_size; highlight; logo_anim.
                     NB: compose_modes/ViewerState/event loop are NOT here — bin's session layer.
     info/           FileInfo + InfoExtras trait + Extras; render/ (trait dispatch, themed) + json
@@ -116,7 +116,7 @@ fuzz/               cargo-fuzz crate (excluded, nightly). `mise run fuzz`. Stabl
                     peek-detect/tests/fuzz_detect.rs.
 manual/             user manual (mdbook). `mise run manual` serves it on port 12620. Also embedded
                     in the binary; README.md = authoring rules for the in-app copy.
-scripts/            dev tooling. capture-demos.sh = manual stills (freeze/tmux, `mise run demos`);
+scripts/            dev tooling. benchmark-pdf.py = Unix Kitty PDF navigation timings; capture-demos.sh = manual stills (freeze/tmux, `mise run demos`);
                     fetch-pdfium.sh = Pdfium dylib + .pdfium/VERSION (`mise run pdfium`);
                     bump-version.sh = Cargo.toml/lock version math, prints new ver (`mise run bump`);
                     install-local.sh = release build + Pdfium into ~/.local/bin (`mise run install`).

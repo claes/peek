@@ -27,8 +27,11 @@ and displays it through the shared image pipeline, using native graphics when su
 - To step to the next or previous page, press `n` or `p`. The status line shows `page X/Y`.
 - To zoom and pan, use the standard keys. For details, see [Zoom and pan](../viewer/zoom-pan.md).
 
-peek caches each rendered page by terminal size and render settings. When you resize the terminal or
-cycle the image mode, peek renders only the visible page again.
+Native views choose page resolution from the terminal size and zoom level. peek keeps recently
+viewed pages and prepared viewports in memory-limited caches, so returning to a retained page avoids
+repeating that work. Resizing or changing render settings prepares the visible viewport again and
+reuses an existing source image when it has enough detail. Zooming can request a sharper source.
+Pages beyond the cache budgets must render again when revisited.
 
 To turn the **reconstructed-text overlay** on or off, press `o`. The overlay writes the real words
 from the PDF's text layer over the rendered glyph cells, at their positions on the page. When you

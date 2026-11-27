@@ -22,6 +22,7 @@ pub(crate) fn render_bitmap(
     if !protocol.is_native() || term.cols == 0 || term.rows == 0 {
         return None;
     }
+    let _timing = crate::viewer::profile::PdfTimer::start("viewport_prepare");
     let view = ZoomedView {
         base_cols: prep.cols,
         base_rows: prep.rows,
@@ -99,7 +100,7 @@ mod tests {
             }
         }));
         let prep = PreparedImage {
-            source,
+            source: Arc::new(source),
             composited: None,
             cols: 10,
             rows: 10,

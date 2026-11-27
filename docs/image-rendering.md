@@ -25,6 +25,44 @@ continue to work. The library's Kitty placeholders support at most 297 cells on 
 Kitty viewports produce a warning and fall back to glyphs. Native graphics do not change `--print`
 or redirected output.
 
+## PDF page preparation
+
+Native PDF views choose a source width of 512, 1024, 2048, or 4096 pixels from the viewport,
+terminal cell pixels, fit mode, and zoom. A 25% sampling allowance precedes bucket selection.
+Logical page geometry remains based on a 4096-pixel reference width, including margins, so changing
+source resolution does not move the page. Source allocation is limited to 32 million pixels before
+Pdfium renders. Unusually tall pages use a lower sampling density to fit that limit.
+
+Each PDF retains recent source rasters within 128 MiB and prepared native viewports within 32 MiB.
+Both caches evict the least recently used entries and retain at most 64 entries. Source hits reuse
+sufficient detail without rendering a smaller version. Viewport hits reuse immutable pixel buffers.
+Protocol encoding and upload still occur when the screen replaces its active image.
+
+Paged image preparation shares source pixels through `Arc<DynamicImage>`. Zero-margin preparation
+does not copy the full page. Padding can require an owned image. PDF glyph output,
+reconstructed-text overlays, and printed output retain the 4096-pixel target-width policy, subject
+to the source pixel limit. Positioned overlay words retain their existing single-page cache.
+
+### Measure PDF navigation
+
+Use the debug build and a compatible Pdfium library. The Unix benchmark drains an emulated Kitty
+terminal at 100 columns with 10 by 20 pixel cells. It measures byte delivery, not visual display
+completion. Use a PDF with at least eight pages for the default five repetitions.
+
+```sh
+cargo build --workspace --locked
+python3 scripts/benchmark-pdf.py target/debug/peek test-books/frankenstein.pdf \
+  --pdfium-lib /path/to/pdfium/lib > /tmp/pdf-navigation.json
+```
+
+The script warms navigation before measuring new pages and revisits. It also records pan and zoom
+samples. Run comparison binaries sequentially without competing builds. JSON includes individual
+samples, medians, frame byte counts, and stage timings. Debug-only `PEEK_PDF_PROFILE=1` enables
+stderr timings for document opening, rasterization, viewport preparation, protocol encoding, and
+terminal writes. The harness captures stderr separately so diagnostics do not enter the terminal. Do
+not enable this variable during normal interactive use. Stage timings overlap the overall navigation
+timing and must not be added to it. Cache hits omit the stages they bypass.
+
 ## Algorithm
 
 For each terminal cell, the renderer runs these steps:

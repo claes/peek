@@ -8,7 +8,9 @@
 //! engine. Its data types (`PagedRender` / `RenderArgs`) come back from
 //! the foundation, the allowed reader → foundation direction.
 
-use super::pipeline::render::{self as image_render, GridWindow, prepare_decoded};
+use std::sync::Arc;
+
+use super::pipeline::render::{self as image_render, GridWindow, prepare_shared};
 use crate::viewer::image_render::ImageConfig;
 use crate::viewer::paged::{PagedRender, RenderArgs};
 
@@ -53,6 +55,34 @@ pub(crate) fn render_image_window_mapped(
     config: ImageConfig,
     args: RenderArgs,
 ) -> (PagedRender, GridMap) {
+    render_shared_image_window_mapped(Arc::new(img.clone()), config, args)
+}
+
+/// Render a shared source without copying its full pixel buffer.
+pub(crate) fn render_shared_image_window(
+    img: Arc<image::DynamicImage>,
+    config: ImageConfig,
+    args: RenderArgs,
+) -> PagedRender {
+    render_shared_image_window_mapped(img, config, args).0
+}
+
+/// Shared-source variant for page-coordinate overlays.
+pub(crate) fn render_shared_image_window_mapped(
+    img: Arc<image::DynamicImage>,
+    config: ImageConfig,
+    args: RenderArgs,
+) -> (PagedRender, GridMap) {
+    render_shared_image_window_with_grid(img, config, args, None)
+}
+
+/// Keep document geometry independent of the sampled source resolution.
+pub(crate) fn render_shared_image_window_with_grid(
+    img: Arc<image::DynamicImage>,
+    config: ImageConfig,
+    args: RenderArgs,
+    base_grid: Option<(u32, u32)>,
+) -> (PagedRender, GridMap) {
     let mut config = config;
     config.style_mode = args.style_mode;
     let graphics = if args.text_overlay {
@@ -61,7 +91,11 @@ pub(crate) fn render_image_window_mapped(
         args.graphics
     };
     config.mode = graphics.resolve(config.mode, args.style_mode);
-    let prep = prepare_decoded(img.clone(), &config, args.term);
+    let mut prep = prepare_shared(img, &config, args.term);
+    if let Some((cols, rows)) = base_grid {
+        prep.cols = cols;
+        prep.rows = rows;
+    }
     let (src_w, src_h) = (prep.source.width(), prep.source.height());
     if let Some(render) = super::native_render::render_bitmap(
         &prep,

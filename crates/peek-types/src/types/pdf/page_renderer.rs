@@ -1,11 +1,7 @@
-//! Rasterize PDF pages for native graphics or glyph output through the
-//! shared paged-image renderer. A single source bitmap and positioned-word
-//! cache keep retention independent of document length.
-//!
-//! Pdfium renders at a fixed 4096-pixel target width. Portrait pages can
-//! be taller. Zoom crops this source rather than allocating an enlarged
-//! page, so detail beyond the source resolution uses interpolation.
-//! The reconstructed-text overlay uses glyph output and its cached words.
+//! PDF page rasterization with byte-bounded source and native viewport
+//! caches. Source resolution follows the native viewport and zoom;
+//! logical geometry remains based on the historical 4096-pixel width.
+//! Glyph output and reconstructed-text overlays keep that source width.
 
 use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
@@ -13,26 +9,29 @@ use std::sync::Arc;
 use anyhow::Result;
 use image::DynamicImage;
 
+use super::cache::ByteCache;
 use super::package::Doc;
 use super::text_overlay::{self, PageWords};
-use crate::types::image::paged_render::{render_image_window, render_image_window_mapped};
+use crate::types::image::paged_render::{
+    render_shared_image_window, render_shared_image_window_mapped,
+    render_shared_image_window_with_grid,
+};
 use crate::types::image::pipeline::ImageConfig;
+use crate::types::image::pipeline::render::compute_grid;
 use crate::viewer::paged::{PageRenderer, PagedRender, RenderArgs, image_placeholder};
 
-/// Source raster target width. Portrait pages can be taller than this;
-/// the single-page cache bounds retention, not both source dimensions.
+/// Reference width for geometry and the highest sampling bucket.
 const PDF_SOURCE_WIDTH_PX: u32 = 4096;
+const SOURCE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const VIEWPORT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) struct PdfPageRenderer {
     doc: Doc,
-    /// Single-slot cache: the most recently rendered page's bitmap at
-    /// the fixed source DPI. Stepping pages evicts the prior slot.
-    /// Holding only one bitmap keeps memory bounded regardless of
-    /// document length — a 1000-page PDF doesn't accumulate per-page
-    /// rasterisations.
-    cached: RefCell<Option<CachedPage>>,
-    /// Single-slot positioned-words cache for the text overlay, keyed
-    /// like the bitmap slot. Extraction walks every char's bounds via
+    dimensions: RefCell<ByteCache<usize, (f64, f64)>>,
+    /// Recent source rasters, bounded by pixel bytes rather than page count.
+    cached: RefCell<ByteCache<usize, CachedPage>>,
+    viewports: RefCell<ByteCache<ViewportKey, PagedRender>>,
+    /// Single-slot positioned-words cache for the current text overlay page. Extraction walks every char's bounds via
     /// FFI — too costly per redraw, cheap once per page.
     cached_words: RefCell<Option<(usize, Arc<PageWords>)>>,
     /// Lazily probed "document has a text layer" flag gating the
@@ -40,38 +39,40 @@ pub(crate) struct PdfPageRenderer {
     has_text: OnceCell<bool>,
 }
 
+#[derive(Clone)]
 struct CachedPage {
-    idx: usize,
     bitmap: Arc<DynamicImage>,
+    width: u32,
 }
 
 impl PdfPageRenderer {
     pub(crate) fn new(doc: Doc) -> Self {
         Self {
             doc,
-            cached: RefCell::new(None),
+            dimensions: RefCell::new(ByteCache::new(1024)),
+            cached: RefCell::new(ByteCache::new(SOURCE_CACHE_BYTES)),
+            viewports: RefCell::new(ByteCache::new(VIEWPORT_CACHE_BYTES)),
             cached_words: RefCell::new(None),
             has_text: OnceCell::new(),
         }
     }
 
-    /// Get the rasterised bitmap for page `idx`, calling Pdfium on a
-    /// single-slot cache miss. The bitmap is rendered at the fixed
-    /// source DPI cap so subsequent ROI crops at any zoom share the
-    /// same source.
-    fn page_bitmap(&self, idx: usize) -> Result<Arc<DynamicImage>> {
-        if let Some(c) = self.cached.borrow().as_ref()
-            && c.idx == idx
-        {
-            return Ok(Arc::clone(&c.bitmap));
+    fn page_dimensions(&self, idx: usize) -> Result<(f64, f64)> {
+        if let Some(dimensions) = self.dimensions.borrow_mut().get(&idx) {
+            return Ok(dimensions);
         }
-        let img = self.doc.render_page(idx, PDF_SOURCE_WIDTH_PX)?;
-        let img = Arc::new(img);
-        *self.cached.borrow_mut() = Some(CachedPage {
-            idx,
-            bitmap: Arc::clone(&img),
-        });
-        Ok(img)
+        let dimensions = self.doc.page_dimensions(idx)?;
+        self.dimensions
+            .borrow_mut()
+            .insert(idx, dimensions, std::mem::size_of_val(&dimensions));
+        Ok(dimensions)
+    }
+
+    /// Reuse sufficient source detail, upgrading only when needed.
+    fn page_bitmap(&self, idx: usize, width: u32) -> Result<Arc<DynamicImage>> {
+        cached_bitmap(&self.cached, idx, width, || {
+            self.doc.render_page(idx, width)
+        })
     }
 
     /// Get page `idx`'s positioned words, extracting on a single-slot
@@ -106,8 +107,19 @@ impl PageRenderer for PdfPageRenderer {
         args: RenderArgs,
         warnings: &mut Vec<String>,
     ) -> Result<PagedRender> {
-        let img = match self.page_bitmap(idx) {
-            Ok(i) => i,
+        let native = !args.text_overlay
+            && args
+                .graphics
+                .resolve(config.mode, args.style_mode)
+                .is_native();
+        let layout = if native {
+            self.page_dimensions(idx)
+                .map(|dimensions| native_layout(dimensions, config, args))
+        } else {
+            Ok((PDF_SOURCE_WIDTH_PX, (0, 0)))
+        };
+        let (width, grid) = match layout {
+            Ok(layout) => layout,
             Err(e) => {
                 warnings.push(format!("page {}: render failed: {e:#}", idx + 1));
                 return Ok(image_placeholder(
@@ -116,10 +128,45 @@ impl PageRenderer for PdfPageRenderer {
                 ));
             }
         };
-        if !args.text_overlay {
-            return Ok(render_image_window(&img, config, args));
+        let key = ViewportKey::new(idx, width, config, args);
+        if native && let Some(render) = self.viewports.borrow_mut().get(&key) {
+            return Ok(render);
         }
-        let (mut render, map) = render_image_window_mapped(&img, config, args);
+        let img = match self.page_bitmap(idx, width) {
+            Ok(img) => img,
+            Err(e) => {
+                warnings.push(format!("page {}: render failed: {e:#}", idx + 1));
+                return Ok(image_placeholder(
+                    &format!("[page {} render failed]", idx + 1),
+                    args.term,
+                ));
+            }
+        };
+        if native {
+            let sampled_margin = (f64::from(config.margin) * f64::from(img.width())
+                / f64::from(PDF_SOURCE_WIDTH_PX))
+            .round() as u32;
+            let render = render_shared_image_window_with_grid(
+                img,
+                ImageConfig {
+                    margin: sampled_margin,
+                    ..config
+                },
+                args,
+                Some(grid),
+            )
+            .0;
+            if let Some(bitmap) = &render.bitmap {
+                self.viewports
+                    .borrow_mut()
+                    .insert(key, render.clone(), bitmap.rgba.len());
+            }
+            return Ok(render);
+        }
+        if !args.text_overlay {
+            return Ok(render_shared_image_window(img, config, args));
+        }
+        let (mut render, map) = render_shared_image_window_mapped(img, config, args);
         match self.page_words(idx) {
             Ok(words) => {
                 let cells = text_overlay::layout(&words, &map, config.margin);
@@ -135,6 +182,98 @@ impl PageRenderer for PdfPageRenderer {
         }
         Ok(render)
     }
+}
+
+fn cached_bitmap(
+    cache: &RefCell<ByteCache<usize, CachedPage>>,
+    idx: usize,
+    width: u32,
+    render: impl FnOnce() -> Result<DynamicImage>,
+) -> Result<Arc<DynamicImage>> {
+    if let Some(page) = cache.borrow_mut().get(&idx)
+        && page.width >= width
+    {
+        return Ok(page.bitmap);
+    }
+    let bitmap = Arc::new(render()?);
+    cache.borrow_mut().insert(
+        idx,
+        CachedPage {
+            width,
+            bitmap: Arc::clone(&bitmap),
+        },
+        bitmap.as_bytes().len(),
+    );
+    Ok(bitmap)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ViewportKey {
+    page: usize,
+    bucket: u32,
+    cols: u32,
+    rows: u32,
+    aspect: u64,
+    cell_pixels: (u32, u32),
+    zoom: u32,
+    pan: (u32, u32),
+    width: u32,
+    margin: u32,
+    background: crate::viewer::image_render::Background,
+    fit: crate::viewer::image_render::FitMode,
+    style: peek_theme::StyleMode,
+    protocol: crate::viewer::image_render::ImageMode,
+}
+
+impl ViewportKey {
+    fn new(page: usize, bucket: u32, config: ImageConfig, args: RenderArgs) -> Self {
+        Self {
+            page,
+            bucket,
+            cols: args.term.cols,
+            rows: args.term.rows,
+            aspect: args.term.cell_h_over_w.to_bits(),
+            cell_pixels: args.graphics.cell_pixels(args.term.cell_h_over_w),
+            zoom: args.zoom.factor().to_bits(),
+            pan: (args.scroll_x, args.scroll_y),
+            width: config.width,
+            margin: config.margin,
+            background: config.background,
+            fit: config.fit,
+            style: args.style_mode,
+            protocol: args.graphics.resolve(config.mode, args.style_mode),
+        }
+    }
+}
+
+/// Use the historical source dimensions only for geometry, so changing
+/// sample density cannot move the page or alter pan bounds.
+fn native_layout(
+    dimensions: (f64, f64),
+    config: ImageConfig,
+    args: RenderArgs,
+) -> (u32, (u32, u32)) {
+    let reference_height = (f64::from(PDF_SOURCE_WIDTH_PX) * dimensions.1 / dimensions.0)
+        .round()
+        .max(1.0) as u32;
+    let padding = config.margin.saturating_mul(2);
+    let grid = compute_grid(
+        PDF_SOURCE_WIDTH_PX.saturating_add(padding),
+        reference_height.saturating_add(padding),
+        args.term,
+        config.width,
+        config.fit,
+    );
+    let (cw, ch) = args.graphics.cell_pixels(args.term.cell_h_over_w);
+    let required = (f64::from(grid.0) * f64::from(cw))
+        .max(f64::from(grid.1) * f64::from(ch) * dimensions.0 / dimensions.1)
+        * f64::from(args.zoom.factor())
+        * 1.25;
+    let bucket = [512, 1024, 2048, 4096]
+        .into_iter()
+        .find(|&width| f64::from(width) >= required)
+        .unwrap_or(4096);
+    (bucket, grid)
 }
 
 #[cfg(test)]
@@ -189,14 +328,294 @@ mod tests {
         }
     }
 
-    /// One test, three phases: word extraction geometry, the overlay
-    /// splicing real words into the render, and the toggle gating it.
-    /// Single `#[test]` on purpose — Pdfium has process-wide C++ state
-    /// and is not thread-safe, so concurrent test threads touching the
-    /// same library segfault.
+    #[test]
+    fn source_revisits_and_upgrades_only_render_when_needed() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let cache = RefCell::new(ByteCache::new(1024));
+        let load = |page, width| {
+            cached_bitmap(&cache, page, width, || {
+                calls.set(calls.get() + 1);
+                Ok(DynamicImage::new_rgba8(width, 4))
+            })
+            .expect("bitmap")
+        };
+        let first = load(0, 4);
+        load(1, 4);
+        let revisited = load(0, 4);
+        assert!(Arc::ptr_eq(&first, &revisited));
+        assert_eq!(calls.get(), 2);
+        let upgraded = load(0, 8);
+        assert!(!Arc::ptr_eq(&first, &upgraded));
+        assert!(Arc::ptr_eq(&upgraded, &load(0, 4)));
+        assert_eq!(calls.get(), 3);
+        assert!(cached_bitmap(&cache, 2, 4, || anyhow::bail!("failed raster")).is_err());
+        load(2, 4);
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn viewport_key_tracks_every_native_render_input() {
+        let c = config();
+        let a = args(1.0, false);
+        let key = ViewportKey::new(0, 1024, c, a);
+        let different = |c, a| assert!(key != ViewportKey::new(0, 1024, c, a));
+        different(ImageConfig { margin: 2, ..c }, a);
+        different(ImageConfig { width: 40, ..c }, a);
+        different(
+            ImageConfig {
+                fit: FitMode::Contain,
+                ..c
+            },
+            a,
+        );
+        different(
+            ImageConfig {
+                background: Background::White,
+                ..c
+            },
+            a,
+        );
+        different(
+            c,
+            RenderArgs {
+                style_mode: StyleMode::Grayscale,
+                ..a
+            },
+        );
+        different(
+            c,
+            RenderArgs {
+                zoom: ZoomLevel::new(2.0),
+                ..a
+            },
+        );
+        different(c, RenderArgs { scroll_x: 1, ..a });
+        different(c, RenderArgs { scroll_y: 1, ..a });
+        different(
+            c,
+            RenderArgs {
+                term: TermSize {
+                    cols: 101,
+                    ..a.term
+                },
+                ..a
+            },
+        );
+        different(
+            c,
+            RenderArgs {
+                term: TermSize { rows: 51, ..a.term },
+                ..a
+            },
+        );
+        different(
+            c,
+            RenderArgs {
+                term: TermSize {
+                    cell_h_over_w: 1.5,
+                    ..a.term
+                },
+                ..a
+            },
+        );
+        different(
+            c,
+            RenderArgs {
+                graphics: crate::viewer::image_render::GraphicsCapabilities {
+                    cell_width: 20,
+                    ..a.graphics
+                },
+                ..a
+            },
+        );
+        assert!(key != ViewportKey::new(1, 1024, c, a));
+        assert!(key != ViewportKey::new(0, 2048, c, a));
+        let native_args = RenderArgs {
+            style_mode: StyleMode::TrueColor,
+            graphics: crate::viewer::image_render::GraphicsCapabilities {
+                kitty: true,
+                sixel: true,
+                ..a.graphics
+            },
+            ..a
+        };
+        assert!(
+            ViewportKey::new(
+                0,
+                1024,
+                ImageConfig {
+                    mode: ImageMode::Kitty,
+                    ..c
+                },
+                native_args
+            ) != ViewportKey::new(
+                0,
+                1024,
+                ImageConfig {
+                    mode: ImageMode::Sixel,
+                    ..c
+                },
+                native_args
+            )
+        );
+    }
+
+    #[test]
+    fn sampling_buckets_preserve_geometry() {
+        let dimensions = (595.0, 842.0);
+        let mut a = args(1.0, false);
+        a.graphics = crate::viewer::image_render::GraphicsCapabilities {
+            kitty: true,
+            cell_width: 10,
+            cell_height: 20,
+            ..Default::default()
+        };
+        let mut c = config();
+        c.mode = ImageMode::Kitty;
+        let (low, grid) = native_layout(dimensions, c, a);
+        assert_eq!(low, 2048);
+        a.zoom = ZoomLevel::new(4.0);
+        let (high, same_grid) = native_layout(dimensions, c, a);
+        assert_eq!(high, 4096);
+        assert_eq!(grid, same_grid);
+        for fit in [FitMode::Contain, FitMode::FitWidth, FitMode::FitHeight] {
+            c.fit = fit;
+            c.margin = 12;
+            for dimensions in [(595.0, 842.0), (842.0, 595.0), (1.0, 1_000_000.0)] {
+                let (bucket, grid) = native_layout(dimensions, c, a);
+                assert!([512, 1024, 2048, 4096].contains(&bucket));
+                assert!(grid.0 > 0 && grid.1 > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn raster_allocations_are_bounded_before_rendering() {
+        for (w, h) in [(595.0, 842.0), (842.0, 595.0), (1.0, 1e20), (1e20, 1.0)] {
+            for bucket in [512, 1024, 2048, 4096] {
+                let (rw, rh) = package::raster_dimensions(w, h, bucket).expect("dimensions");
+                assert!(rw > 0 && rh > 0);
+                assert!(u64::from(rw) * u64::from(rh) <= 32_000_000);
+            }
+        }
+        assert!(package::raster_dimensions(0.0, 10.0, 4096).is_err());
+        assert!(package::raster_dimensions(f64::NAN, 10.0, 4096).is_err());
+    }
+
+    fn assert_viewport_content_scale(doc: Doc) {
+        use crate::types::image::pipeline::render::compute_grid;
+        use crate::viewer::image_render::zoom::ZoomedView;
+        let renderer = PdfPageRenderer::new(doc);
+        let mut c = config();
+        c.mode = ImageMode::Kitty;
+        c.style_mode = StyleMode::TrueColor;
+        let mut a = args(1.0, false);
+        a.style_mode = StyleMode::TrueColor;
+        a.term = TermSize {
+            cols: 40,
+            rows: 24,
+            cell_h_over_w: 2.0,
+        };
+        a.graphics = crate::viewer::image_render::GraphicsCapabilities {
+            kitty: true,
+            cell_width: 8,
+            cell_height: 16,
+            ..Default::default()
+        };
+        let mut warnings = Vec::new();
+        for page in 0..2 {
+            let (pw, ph) = renderer.doc.page_dimensions(page).expect("page dimensions");
+            let reference_height = (4096.0 * ph / pw).round() as u32;
+            for fit in [FitMode::Contain, FitMode::FitWidth, FitMode::FitHeight] {
+                c.fit = fit;
+                for margin in [0, 16] {
+                    c.margin = margin;
+                    for zoom in [1.0, 2.0] {
+                        a.zoom = ZoomLevel::new(zoom);
+                        a.scroll_x = 3;
+                        a.scroll_y = 5;
+                        let (cols, rows) = compute_grid(
+                            4096 + 2 * margin,
+                            reference_height + 2 * margin,
+                            a.term,
+                            0,
+                            fit,
+                        );
+                        let view = ZoomedView {
+                            base_cols: cols,
+                            base_rows: rows,
+                            term_cols: a.term.cols,
+                            term_rows: a.term.rows,
+                            zoom,
+                        };
+                        let (ec, er) = view.effective();
+                        let (vc, vr) = view.viewport();
+                        let (mut sx, mut sy) = (a.scroll_x, a.scroll_y);
+                        view.clamp_scroll(&mut sx, &mut sy);
+                        let render = renderer
+                            .render_page(page, c, a, &mut warnings)
+                            .expect("viewport");
+                        assert_eq!((render.effective_cols, render.effective_rows), (ec, er));
+                        let bitmap = render.bitmap.expect("native pixels");
+                        let mut checked = 0;
+                        for y in 0..16 {
+                            for x in 0..16 {
+                                let px = (2 * x + 1) * bitmap.width / 32;
+                                let py = (2 * y + 1) * bitmap.height / 32;
+                                let rx = (f64::from(sx)
+                                    + (f64::from(px) + 0.5) * f64::from(vc)
+                                        / f64::from(bitmap.width))
+                                    / f64::from(ec)
+                                    * f64::from(4096 + 2 * margin);
+                                let ry = (f64::from(sy)
+                                    + (f64::from(py) + 0.5) * f64::from(vr)
+                                        / f64::from(bitmap.height))
+                                    / f64::from(er)
+                                    * f64::from(reference_height + 2 * margin);
+                                let nx = (rx - f64::from(margin)) / 4096.0;
+                                let ny = (ry - f64::from(margin)) / f64::from(reference_height);
+                                // Ignore filter fringes while checking the rectangle's interior and exterior.
+                                if [0.15, 0.85]
+                                    .into_iter()
+                                    .any(|edge| (nx - edge).abs() < 0.02)
+                                    || [0.2, 0.8].into_iter().any(|edge| (ny - edge).abs() < 0.02)
+                                {
+                                    continue;
+                                }
+                                let expected_red =
+                                    (0.15..0.85).contains(&nx) && (0.2..0.8).contains(&ny);
+                                let offset = ((py * bitmap.width + px) * 4) as usize;
+                                let rgb = &bitmap.rgba[offset..offset + 3];
+                                let actual_red = rgb[0] > 220 && rgb[1] < 40 && rgb[2] < 40;
+                                assert_eq!(
+                                    actual_red, expected_red,
+                                    "page={page}, fit={fit:?}, margin={margin}, zoom={zoom}, position=({nx:.3},{ny:.3})"
+                                );
+                                checked += 1;
+                            }
+                        }
+                        assert!(checked > 128);
+                        let cached = renderer
+                            .render_page(page, c, a, &mut warnings)
+                            .expect("cached viewport");
+                        assert!(
+                            bitmap.same_content(cached.bitmap.as_ref().expect("cached pixels"))
+                        );
+                    }
+                }
+            }
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// Keep all Pdfium rendering checks in one test because its process-wide
+    /// state cannot be exercised concurrently by independent test threads.
     #[test]
     fn text_overlay_end_to_end() {
         let Some(doc) = fixture_doc() else { return };
+        let scale_fixture = package::render_tests::assert_source_scale();
+        assert_viewport_content_scale(scale_fixture);
 
         // Page 1 (the first text page — page 0 is a cover image):
         // extraction yields words with sane in-page geometry.
@@ -273,8 +692,24 @@ mod tests {
         let bitmap = native.bitmap.expect("PDF pixels");
         assert!(bitmap.width <= 4096 && bitmap.height <= 4096);
         assert!(bitmap.cols <= 100 && bitmap.rows <= 50);
-        let first = renderer.page_bitmap(1).expect("source");
-        let cached = renderer.page_bitmap(1).expect("cached source");
+        let again = renderer
+            .render_page(1, native_config, native_args, &mut warnings)
+            .expect("cached native");
+        assert!(bitmap.same_content(again.bitmap.as_ref().expect("cached pixels")));
+        let other = renderer
+            .render_page(2, native_config, native_args, &mut warnings)
+            .expect("other page");
+        assert!(other.bitmap.is_some());
+        let revisited = renderer
+            .render_page(1, native_config, native_args, &mut warnings)
+            .expect("revisited page");
+        assert!(bitmap.same_content(revisited.bitmap.as_ref().expect("revisited pixels")));
+        let first = renderer
+            .page_bitmap(1, PDF_SOURCE_WIDTH_PX)
+            .expect("source");
+        let cached = renderer
+            .page_bitmap(1, PDF_SOURCE_WIDTH_PX)
+            .expect("cached source");
         assert!(Arc::ptr_eq(&first, &cached));
         assert_eq!(first.width(), PDF_SOURCE_WIDTH_PX);
         assert!(

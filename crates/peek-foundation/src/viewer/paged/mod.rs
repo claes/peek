@@ -211,6 +211,7 @@ pub const CYCLE_FIT_HELP: HelpEntry = (
 /// Viewport-sized ASCII render of one page at the current zoom + pan
 /// state, plus the effective-grid dimensions (= base × zoom) so the
 /// caller can derive scroll bounds without measuring `lines` itself.
+#[derive(Clone)]
 pub struct PagedRender {
     pub bitmap: Option<crate::viewer::image_render::BitmapFrame>,
     /// Rendered cells, sized to the visible viewport.

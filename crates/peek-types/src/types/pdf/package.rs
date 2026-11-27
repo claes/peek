@@ -116,17 +116,44 @@ impl Doc {
         self.inner.document.pages().len() as usize
     }
 
-    /// Render page `idx` to an RGBA image at the given target width.
-    /// Height is auto-scaled by Pdfium to preserve the page's native
-    /// aspect ratio — the downstream image pipeline then resizes the
-    /// bitmap to the terminal cell grid.
-    pub fn render_page(&self, idx: usize, width_px: u32) -> Result<DynamicImage> {
+    /// Page dimensions in PDF points, without rasterizing it.
+    pub fn page_dimensions(&self, idx: usize) -> Result<(f64, f64)> {
         let pages = self.inner.document.pages();
         let page = pages
             .get(idx as i32)
             .with_context(|| format!("page {idx} not found"))?;
+        let dimensions = (
+            f64::from(page.width().value),
+            f64::from(page.height().value),
+        );
+        anyhow::ensure!(
+            dimensions.0.is_finite()
+                && dimensions.1.is_finite()
+                && dimensions.0 > 0.0
+                && dimensions.1 > 0.0,
+            "invalid PDF page dimensions"
+        );
+        Ok(dimensions)
+    }
+
+    /// Scale page content to the target width while preserving its aspect
+    /// ratio within integer pixel rounding. The source pixel limit can
+    /// reduce both dimensions before Pdfium allocates the bitmap.
+    pub fn render_page(&self, idx: usize, width_px: u32) -> Result<DynamicImage> {
+        let _timing = crate::viewer::profile::PdfTimer::start("rasterize");
+        let pages = self.inner.document.pages();
+        let page = pages
+            .get(idx as i32)
+            .with_context(|| format!("page {idx} not found"))?;
+        let (width, height) = raster_dimensions(
+            f64::from(page.width().value),
+            f64::from(page.height().value),
+            width_px,
+        )?;
         let config = PdfRenderConfig::new()
-            .set_target_width(width_px as i32)
+            // Fixed sizes only change the canvas and leave content at 1:1.
+            // Target sizes scale the content into the bounded canvas.
+            .set_target_size(width as i32, height as i32)
             .render_form_data(false)
             .render_annotations(true);
         let bitmap = page
@@ -449,10 +476,38 @@ fn split_digits(s: &str) -> Option<(&str, &str)> {
     Some((&s[..end], &s[end..]))
 }
 
+/// Bound source pixels before Pdfium allocates its bitmap. Encoder and
+/// viewport buffers have separate limits.
+pub(crate) fn raster_dimensions(
+    page_width: f64,
+    page_height: f64,
+    width: u32,
+) -> Result<(u32, u32)> {
+    const MAX_PIXELS: u64 = 32_000_000;
+    anyhow::ensure!(
+        page_width.is_finite() && page_height.is_finite() && page_width > 0.0 && page_height > 0.0,
+        "invalid PDF page dimensions"
+    );
+    let width = width.clamp(1, 4096) as f64;
+    let height = (width * page_height / page_width).round().max(1.0);
+    let scale = ((MAX_PIXELS as f64 / (width * height)).sqrt())
+        .min((i32::MAX as f64 - 1.0) / height)
+        .min(1.0);
+    let mut w = (width * scale).floor().max(1.0) as u32;
+    let mut h = (height * scale).floor().max(1.0) as u32;
+    // A one-pixel minimum on an extreme axis can exceed the area estimate.
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        h = h.min((MAX_PIXELS / u64::from(w)) as u32);
+        w = w.min((MAX_PIXELS / u64::from(h.max(1))) as u32);
+    }
+    Ok((w, h))
+}
+
 /// Open a PDF from any [`InputSource`]. Bytes are pulled into memory
 /// and handed to Pdfium via `load_pdf_from_byte_vec` so the document
 /// owns the underlying buffer.
 pub fn open_doc(source: &InputSource) -> Result<Doc> {
+    let _timing = crate::viewer::profile::PdfTimer::start("document_open");
     let pdfium = pdfium()?;
     let bytes = source
         .read_bytes(peek_io::limits::Budget::BulkWalk("PDF"))
@@ -514,4 +569,116 @@ fn read_pdf_version(bytes: &[u8]) -> String {
         .take_while(|b| b.is_ascii_digit() || **b == b'.')
         .count();
     String::from_utf8_lossy(&rest[..end]).into_owned()
+}
+
+#[cfg(test)]
+pub(super) mod render_tests {
+    use image::GenericImageView;
+
+    use super::*;
+
+    /// Known content makes an oversized blank canvas distinguishable from
+    /// a correctly scaled page. Called from the single Pdfium integration test.
+    pub fn assert_source_scale() -> Doc {
+        let mut document = pdfium()
+            .expect("Pdfium")
+            .create_new_pdf()
+            .expect("document");
+        let font = document.fonts_mut().helvetica();
+        for (width, height) in [(600.0, 900.0), (900.0, 600.0)] {
+            let mut page = document
+                .pages_mut()
+                .create_page_at_end(PdfPagePaperSize::new_custom(
+                    PdfPoints::new(width),
+                    PdfPoints::new(height),
+                ))
+                .expect("page");
+            page.objects_mut()
+                .create_path_object_rect(
+                    PdfRect::new(
+                        PdfPoints::new(height * 0.2),
+                        PdfPoints::new(width * 0.15),
+                        PdfPoints::new(height * 0.8),
+                        PdfPoints::new(width * 0.85),
+                    ),
+                    None,
+                    None,
+                    Some(PdfColor::RED),
+                )
+                .expect("rectangle");
+            page.objects_mut()
+                .create_text_object(
+                    PdfPoints::new(width * 0.1),
+                    PdfPoints::new(height * 0.9),
+                    "PDF scaling regression",
+                    font,
+                    PdfPoints::new(18.0),
+                )
+                .expect("text");
+        }
+        let doc = Doc {
+            inner: Arc::new(DocInner {
+                document,
+                pdf_version: "1.7".into(),
+            }),
+        };
+        for idx in 0..2 {
+            for width in [512, 2048, 4096] {
+                let actual = doc.render_page(idx, width).expect("source raster");
+                let page = doc.inner.document.pages().get(idx as i32).expect("page");
+                let reference = page
+                    .render_with_config(
+                        &PdfRenderConfig::new()
+                            .set_target_width(width as i32)
+                            .render_form_data(false)
+                            .render_annotations(true),
+                    )
+                    .expect("reference raster")
+                    .as_image()
+                    .expect("reference image");
+                assert_eq!(actual.dimensions(), reference.dimensions());
+                let (count, bounds) = content_extent(&actual);
+                let (reference_count, reference_bounds) = content_extent(&reference);
+                let coverage = count as f64 / (128.0 * 128.0);
+                assert!(
+                    (0.40..0.45).contains(&coverage),
+                    "page {idx}, width {width}: content covers {coverage:.3} of the page"
+                );
+                assert!(
+                    count.abs_diff(reference_count) <= 128,
+                    "ink coverage changed"
+                );
+                for (actual, reference) in bounds.into_iter().zip(reference_bounds) {
+                    assert!(
+                        actual.abs_diff(reference) <= 1,
+                        "content position or scale changed"
+                    );
+                }
+            }
+        }
+        doc
+    }
+
+    // Sampling normalized coordinates avoids scanning millions of source
+    // pixels while still detecting content that shrinks inside its canvas.
+    fn content_extent(image: &DynamicImage) -> (u32, [u32; 4]) {
+        let mut count = 0;
+        let mut bounds = [128, 128, 0, 0];
+        for y in 0..128 {
+            for x in 0..128 {
+                let pixel = image.get_pixel(
+                    (2 * x + 1) * image.width() / 256,
+                    (2 * y + 1) * image.height() / 256,
+                );
+                if pixel.0[..3].iter().any(|&value| value < 200) {
+                    count += 1;
+                    bounds[0] = bounds[0].min(x);
+                    bounds[1] = bounds[1].min(y);
+                    bounds[2] = bounds[2].max(x);
+                    bounds[3] = bounds[3].max(y);
+                }
+            }
+        }
+        (count, bounds)
+    }
 }

@@ -11,6 +11,7 @@
 //!   * [`crate::viewer::listing::ListingMode`] of `/EmbeddedFiles`
 //!     attachments — extract path lives in [`extract`]
 
+mod cache;
 pub mod compose;
 pub mod extract;
 pub mod info;

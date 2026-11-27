@@ -18,6 +18,7 @@ pub mod listing;
 pub mod logo_anim;
 pub mod modes;
 pub mod paged;
+pub mod profile;
 pub mod search;
 pub mod table;
 pub mod ui;

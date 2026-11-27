@@ -17,7 +17,7 @@ use image::DynamicImage;
 use peek_io::InputSource;
 
 use super::package::{self, Page};
-use crate::types::image::paged_render::render_image_window;
+use crate::types::image::paged_render::render_shared_image_window;
 use crate::types::image::pipeline::ImageConfig;
 use crate::viewer::paged::{PageRenderer, PagedRender, RenderArgs, image_placeholder};
 
@@ -100,7 +100,7 @@ impl PageRenderer for CbzPageRenderer {
                 ));
             }
         };
-        Ok(render_image_window(&img, config, args))
+        Ok(render_shared_image_window(img, config, args))
     }
 }
 
