@@ -25,6 +25,27 @@ continue to work. The library's Kitty placeholders support at most 297 cells on 
 Kitty viewports produce a warning and fall back to glyphs. Native graphics do not change `--print`
 or redirected output.
 
+## Native viewport preparation
+
+RGB8 and RGBA8 sources use a contiguous copy of the visible source region before Lanczos3 resizing.
+This lets the image library use its concrete-buffer resize path rather than dispatching the source
+format for each filter sample. The temporary crop is limited to 64 MiB, using a conservative four
+bytes per pixel for both formats. Larger regions and other pixel formats retain the borrowed generic
+path. The copy can include the whole source when the whole image is visible, but it never includes
+pixels outside the selected source region.
+
+RGB output is opaque by construction. For RGBA output, peek checks the alpha values in the resized
+viewport. Fully opaque output skips background analysis and compositing. RGBA storage alone does not
+establish opacity. Transparent output retains the existing background-selection and blending path.
+Finishing consumes owned buffers, so opaque RGBA pixels do not need an intermediate RGB buffer or a
+replacement RGBA allocation. Final shared-buffer packaging and protocol encoding still have their
+own allocations.
+
+The `truecolor` mode also skips the identity color-processing pass. Grayscale and reduced palettes
+still use the shared color policy. Lanczos3, source geometry, zoom, pan, margins, and output pixel
+limits remain unchanged. Tests compare output bytes with the previous preparation algorithm across
+pixel formats, backgrounds, and color modes.
+
 ## PDF page preparation
 
 Native PDF views choose a source width of 512, 1024, 2048, or 4096 pixels from the viewport,
@@ -61,7 +82,20 @@ samples, medians, frame byte counts, and stage timings. Debug-only `PEEK_PDF_PRO
 stderr timings for document opening, rasterization, viewport preparation, protocol encoding, and
 terminal writes. The harness captures stderr separately so diagnostics do not enter the terminal. Do
 not enable this variable during normal interactive use. Stage timings overlap the overall navigation
-timing and must not be added to it. Cache hits omit the stages they bypass.
+timing and must not be added to it. Cache hits omit the stages they bypass. Viewport substage labels
+are `viewport_copy`, `viewport_resize`, `viewport_opacity`, `viewport_composite`, `viewport_rgba`,
+and `viewport_color`. Stages that the selected fast path skips produce no timing entry.
+
+For a direct comparison of the reference, contiguous-buffer, and combined preparation paths, run the
+development benchmark explicitly. It uses alternating order and five samples per path for RGB,
+opaque RGBA, and transparent RGBA input. It checks pixel equality before timing.
+
+```sh
+cargo test --workspace --locked benchmark_native_preparation -- --ignored --nocapture --test-threads=1
+```
+
+These measurements use the selected test profile. Debug timings and emulated terminal writes do not
+establish release-build performance or real-terminal display latency.
 
 ## Algorithm
 

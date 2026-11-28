@@ -3,12 +3,14 @@
 
 use std::sync::Arc;
 
-use image::{DynamicImage, GenericImageView};
+use image::{DynamicImage, GenericImageView, RgbaImage};
+use peek_theme::StyleMode;
 
 use super::pipeline::render::{PreparedImage, composite_with_bg};
-use crate::viewer::image_render::zoom::ZoomedView;
+use crate::viewer::image_render::zoom::{PixelRoi, ZoomedView};
 use crate::viewer::image_render::{BitmapFrame, GraphicsCapabilities, ImageConfig, TermSize};
 use crate::viewer::paged::PagedRender;
+use crate::viewer::profile::PdfTimer;
 
 pub(crate) fn render_bitmap(
     prep: &PreparedImage,
@@ -35,20 +37,10 @@ pub(crate) fn render_bitmap(
     let (mut sx, mut sy) = scroll;
     view.clamp_scroll(&mut sx, &mut sy);
     let roi = view.pixel_roi(prep.source.width(), prep.source.height(), sx, sy);
-    let crop = prep.source.view(roi.x, roi.y, roi.w, roi.h);
     let (cw, ch) = graphics.cell_pixels(term.cell_h_over_w);
     let (w, h) = bounded_pixels(viewport_cols, viewport_rows, cw, ch);
-    let resized = DynamicImage::ImageRgba8(image::imageops::resize(
-        &*crop,
-        w,
-        h,
-        image::imageops::FilterType::Lanczos3,
-    ));
-    let mut rgba = composite_with_bg(resized, config.background).to_rgba8();
-    for pixel in rgba.pixels_mut() {
-        let [r, g, b] = config.style_mode.pixel_rgb([pixel[0], pixel[1], pixel[2]]);
-        *pixel = image::Rgba([r, g, b, 255]);
-    }
+    let resized = resize_viewport(&prep.source, roi, (w, h));
+    let rgba = finish_viewport(resized, config);
     Some(PagedRender {
         lines: Vec::new(),
         bitmap: Some(BitmapFrame {
@@ -64,6 +56,73 @@ pub(crate) fn render_bitmap(
         viewport_cols,
         viewport_rows,
     })
+}
+
+// A contiguous crop lets image's concrete-buffer resizer avoid dynamic
+// pixel dispatch. Bound its temporary storage independently of source size.
+const MAX_CONTIGUOUS_ROI_BYTES: u64 = 64 * 1024 * 1024;
+
+fn contiguous_roi_fits(roi: PixelRoi) -> bool {
+    u64::from(roi.w)
+        .saturating_mul(u64::from(roi.h))
+        .saturating_mul(4)
+        <= MAX_CONTIGUOUS_ROI_BYTES
+}
+
+fn resize_viewport(source: &DynamicImage, roi: PixelRoi, size: (u32, u32)) -> DynamicImage {
+    let (w, h) = size;
+    let filter = image::imageops::FilterType::Lanczos3;
+    if matches!(
+        source,
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_)
+    ) && contiguous_roi_fits(roi)
+    {
+        let crop = {
+            let _timing = PdfTimer::start("viewport_copy");
+            source.crop_imm(roi.x, roi.y, roi.w, roi.h)
+        };
+        let _timing = PdfTimer::start("viewport_resize");
+        return crop.resize_exact(w, h, filter);
+    }
+    // Preserve conversion-before-filtering for higher-depth formats, and
+    // avoid large copies when a source region exceeds the temporary budget.
+    let _timing = PdfTimer::start("viewport_resize");
+    let crop = source.view(roi.x, roi.y, roi.w, roi.h);
+    DynamicImage::ImageRgba8(image::imageops::resize(&*crop, w, h, filter))
+}
+
+fn finish_viewport(resized: DynamicImage, config: ImageConfig) -> RgbaImage {
+    let opaque = match &resized {
+        DynamicImage::ImageRgb8(_) => true,
+        DynamicImage::ImageRgba8(image) => {
+            // RGBA storage does not imply transparency. Inspect only the
+            // resized viewport, so invisible source pixels add no work.
+            let _timing = PdfTimer::start("viewport_opacity");
+            image.pixels().all(|pixel| pixel[3] == 255)
+        }
+        _ => false,
+    };
+    let mut rgba = if opaque {
+        // Backgrounds cannot affect opaque pixels. Consume the RGBA
+        // buffer directly, or expand RGB once to the protocol format.
+        let _timing = PdfTimer::start("viewport_rgba");
+        resized.into_rgba8()
+    } else {
+        let composited = {
+            let _timing = PdfTimer::start("viewport_composite");
+            composite_with_bg(resized, config.background)
+        };
+        let _timing = PdfTimer::start("viewport_rgba");
+        composited.into_rgba8()
+    };
+    if config.style_mode != StyleMode::TrueColor {
+        let _timing = PdfTimer::start("viewport_color");
+        for pixel in rgba.pixels_mut() {
+            let [r, g, b] = config.style_mode.pixel_rgb([pixel[0], pixel[1], pixel[2]]);
+            *pixel = image::Rgba([r, g, b, 255]);
+        }
+    }
+    rgba
 }
 
 fn bounded_pixels(cols: u32, rows: u32, cw: u32, ch: u32) -> (u32, u32) {
@@ -82,6 +141,279 @@ mod tests {
 
     use super::*;
     use crate::viewer::image_render::{Background, FitMode, ImageMode};
+
+    fn config(background: Background, style_mode: StyleMode) -> ImageConfig {
+        ImageConfig {
+            mode: ImageMode::Kitty,
+            width: 0,
+            background,
+            margin: 0,
+            style_mode,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        }
+    }
+
+    fn reference_resize(source: &DynamicImage, roi: PixelRoi, size: (u32, u32)) -> DynamicImage {
+        let crop = source.view(roi.x, roi.y, roi.w, roi.h);
+        DynamicImage::ImageRgba8(image::imageops::resize(
+            &*crop,
+            size.0,
+            size.1,
+            image::imageops::FilterType::Lanczos3,
+        ))
+    }
+
+    // Freeze the previous pixel path as a reference. Comparing only dimensions
+    // would miss changes to alpha blending, sampling, or color conversion.
+    fn reference_finish(resized: DynamicImage, config: ImageConfig) -> RgbaImage {
+        let mut rgba = composite_with_bg(resized, config.background).to_rgba8();
+        for pixel in rgba.pixels_mut() {
+            let [r, g, b] = config.style_mode.pixel_rgb([pixel[0], pixel[1], pixel[2]]);
+            *pixel = image::Rgba([r, g, b, 255]);
+        }
+        rgba
+    }
+
+    fn pattern(width: u32, height: u32, transparent: bool) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([
+                ((x * 13 + y * 7) % 256) as u8,
+                ((x * 5 + y * 17) % 256) as u8,
+                ((x * 19 + y * 3) % 256) as u8,
+                if transparent {
+                    ((x * 11 + y * 23) % 256) as u8
+                } else {
+                    255
+                },
+            ])
+        })
+    }
+
+    #[test]
+    fn contiguous_crop_budget_is_bounded_without_integer_overflow() {
+        let roi = PixelRoi {
+            x: 0,
+            y: 0,
+            w: 4096,
+            h: 4096,
+        };
+        assert!(contiguous_roi_fits(roi));
+        assert!(!contiguous_roi_fits(PixelRoi { h: 4097, ..roi }));
+        assert!(!contiguous_roi_fits(PixelRoi {
+            w: u32::MAX,
+            h: u32::MAX,
+            ..roi
+        }));
+    }
+
+    #[test]
+    fn opaque_finishing_reuses_rgba_storage_and_preserves_color_policy() {
+        for background in [
+            Background::Auto,
+            Background::Black,
+            Background::White,
+            Background::Checkerboard,
+        ] {
+            for style in [
+                StyleMode::TrueColor,
+                StyleMode::Grayscale,
+                StyleMode::Ansi16,
+                StyleMode::Ansi256,
+            ] {
+                let mut raw = pattern(11, 9, false).into_raw();
+                // Spare capacity makes an accidental copy observable even
+                // if the allocator recycles the original buffer's address.
+                raw.reserve(4096);
+                let capacity = raw.capacity();
+                let pointer = raw.as_ptr();
+                let image = RgbaImage::from_raw(11, 9, raw).expect("RGBA");
+                let config = config(background, style);
+                let expected = reference_finish(DynamicImage::ImageRgba8(image.clone()), config);
+                let actual = finish_viewport(DynamicImage::ImageRgba8(image), config);
+                assert_eq!(actual.as_raw(), expected.as_raw());
+                assert_eq!(actual.as_raw().as_ptr(), pointer);
+                assert_eq!(actual.as_raw().capacity(), capacity);
+            }
+        }
+    }
+
+    #[test]
+    fn transparency_outside_the_viewport_does_not_require_compositing() {
+        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(40, 30, |x, y| {
+            image::Rgba([
+                230,
+                70,
+                20,
+                if (10..30).contains(&x) && (8..22).contains(&y) {
+                    255
+                } else {
+                    0
+                },
+            ])
+        }));
+        let roi = PixelRoi {
+            x: 12,
+            y: 10,
+            w: 15,
+            h: 10,
+        };
+        let resized = resize_viewport(&source, roi, (30, 20));
+        let expected = reference_finish(
+            reference_resize(&source, roi, (30, 20)),
+            config(Background::White, StyleMode::TrueColor),
+        );
+        let pointer = resized.as_rgba8().expect("RGBA").as_raw().as_ptr();
+        let actual = finish_viewport(resized, config(Background::White, StyleMode::TrueColor));
+        assert_eq!(actual.as_raw(), expected.as_raw());
+        assert_eq!(actual.as_raw().as_ptr(), pointer);
+        assert!(actual.pixels().all(|pixel| pixel.0 == [230, 70, 20, 255]));
+    }
+
+    #[test]
+    fn typed_preparation_matches_reference_bytes() {
+        let rgba = DynamicImage::ImageRgba8(pattern(29, 23, false));
+        let transparent = DynamicImage::ImageRgba8(pattern(29, 23, true));
+        let sources = [
+            DynamicImage::ImageRgb8(rgba.to_rgb8()),
+            rgba.clone(),
+            transparent.clone(),
+            DynamicImage::ImageRgba8(RgbaImage::new(29, 23)),
+            DynamicImage::ImageRgb16(image::ImageBuffer::from_fn(29, 23, |x, y| {
+                image::Rgb([
+                    (x * 1327 + y * 531) as u16,
+                    (x * 611 + y * 1701) as u16,
+                    (x * 911 + y * 101) as u16,
+                ])
+            })),
+            DynamicImage::ImageRgba16(transparent.to_rgba16()),
+            DynamicImage::ImageRgb32F(rgba.to_rgb32f()),
+            DynamicImage::ImageRgba32F(transparent.to_rgba32f()),
+            DynamicImage::ImageLuma8(rgba.to_luma8()),
+            DynamicImage::ImageLumaA16(transparent.to_luma_alpha16()),
+        ];
+        let rois = [
+            PixelRoi {
+                x: 3,
+                y: 4,
+                w: 17,
+                h: 11,
+            },
+            PixelRoi {
+                x: 0,
+                y: 0,
+                w: 29,
+                h: 23,
+            },
+            PixelRoi {
+                x: 28,
+                y: 22,
+                w: 1,
+                h: 1,
+            },
+        ];
+        for source in sources {
+            for roi in rois {
+                for size in [(9, 7), (31, 25), (roi.w, roi.h)] {
+                    let reference = reference_resize(&source, roi, size);
+                    let resized = resize_viewport(&source, roi, size);
+                    for background in [
+                        Background::Auto,
+                        Background::Black,
+                        Background::White,
+                        Background::Checkerboard,
+                    ] {
+                        for style in [
+                            StyleMode::TrueColor,
+                            StyleMode::Grayscale,
+                            StyleMode::Ansi16,
+                            StyleMode::Ansi256,
+                            StyleMode::Plain,
+                        ] {
+                            let config = config(background, style);
+                            let actual = finish_viewport(resized.clone(), config);
+                            let expected = reference_finish(reference.clone(), config);
+                            assert_eq!(actual.dimensions(), expected.dimensions());
+                            if let Some(index) = actual
+                                .as_raw()
+                                .iter()
+                                .zip(expected.as_raw())
+                                .position(|(a, b)| a != b)
+                            {
+                                panic!(
+                                    "pixel byte {index}: actual={} expected={}, format={:?}, roi={roi:?}, size={size:?}, background={background:?}, style={style:?}",
+                                    actual.as_raw()[index],
+                                    expected.as_raw()[index],
+                                    source.color()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "development benchmark; run explicitly without competing workloads"]
+    fn benchmark_native_preparation() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let opaque = DynamicImage::ImageRgba8(pattern(640, 480, false));
+        let translucent = DynamicImage::ImageRgba8(pattern(640, 480, true));
+        let mut sparse_alpha = pattern(640, 480, false);
+        sparse_alpha.get_pixel_mut(532, 406)[3] = 0;
+        let sources = [
+            ("rgb", DynamicImage::ImageRgb8(opaque.to_rgb8())),
+            ("rgba_opaque", opaque),
+            ("rgba_transparent", translucent),
+            ("rgba_sparse_alpha", DynamicImage::ImageRgba8(sparse_alpha)),
+        ];
+        let roi = PixelRoi {
+            x: 53,
+            y: 47,
+            w: 480,
+            h: 360,
+        };
+        let size = (320, 240);
+        for (label, source) in sources {
+            let config = config(Background::Auto, StyleMode::TrueColor);
+            let run = |strategy| match strategy {
+                0 => reference_finish(reference_resize(&source, roi, size), config),
+                1 => reference_finish(resize_viewport(&source, roi, size), config),
+                _ => finish_viewport(resize_viewport(&source, roi, size), config),
+            };
+            let expected = run(0);
+            for strategy in 0..3 {
+                assert!(
+                    run(strategy).as_raw() == expected.as_raw(),
+                    "pixel mismatch: {label}, strategy {strategy}"
+                );
+            }
+            let mut samples: [Vec<f64>; 3] = std::array::from_fn(|_| Vec::new());
+            for iteration in 0..5 {
+                let order = if iteration % 2 == 0 {
+                    [0, 1, 2]
+                } else {
+                    [2, 1, 0]
+                };
+                for strategy in order {
+                    let start = Instant::now();
+                    black_box(run(strategy));
+                    samples[strategy].push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            for (strategy, values) in samples.iter().enumerate() {
+                let mut sorted = values.clone();
+                sorted.sort_by(f64::total_cmp);
+                let strategy = ["reference", "contiguous", "combined"][strategy];
+                eprintln!(
+                    "NATIVE_BENCH format={label} strategy={strategy} median_ms={:.3} samples_ms={values:?}",
+                    sorted[2]
+                );
+            }
+        }
+    }
 
     #[test]
     fn viewport_pixels_are_bounded_even_at_extreme_sizes() {
