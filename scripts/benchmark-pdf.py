@@ -29,9 +29,11 @@ def main():
     parser.add_argument("--pdfium-lib", help="Directory containing a compatible Pdfium library")
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--navigation-only", action="store_true", help="Skip pan and zoom samples")
+    parser.add_argument("--scroll-steps", type=int, default=3, help="Vertical arrow steps; stay within the page's scroll bounds")
+    parser.add_argument("--scroll-zoom", type=int, choices=range(2, 10), help="Zoom preset before measuring scroll steps")
     args = parser.parse_args()
-    if args.samples < 1 or args.timeout <= 0:
-        parser.error("samples and timeout must be positive")
+    if args.samples < 1 or args.timeout <= 0 or args.scroll_steps < 0:
+        parser.error("samples and timeout must be positive; scroll-steps cannot be negative")
 
     master, slave = pty.openpty()
     # A fixed 100-column content area with 10 by 20 pixel cells.
@@ -63,6 +65,8 @@ def main():
         def read_frame():
             nonlocal capabilities_sent
             received = 0
+            synchronized = False
+            placed = False
             deadline = time.monotonic() + args.timeout
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
@@ -79,7 +83,9 @@ def main():
                 if not capabilities_sent and b"\x1b[5n" in buffer:
                     os.write(master, b"\x1b_Gi=31;OK\x1b\\\x1b[?1;2;4c\x1b[6;20;10t\x1b[0n")
                     capabilities_sent = True
-                if b"a=p,U=1" in buffer:
+                synchronized = synchronized or b"\x1b[?2026h" in buffer
+                placed = placed or b"a=p,U=1" in buffer
+                if placed and (not synchronized or b"\x1b[?2026l" in buffer):
                     while select.select([master], [], [], 0.01)[0]:
                         received += len(os.read(master, 262144))
                     buffer.clear()
@@ -107,7 +113,12 @@ def main():
                 sizes.append(size)
                 for key in (b"p", b"n"):
                     revisits.append(step(key)[0])
-            pan = [] if args.navigation_only else [step(b"\x1b[B")[0] for _ in range(3)]
+            scroll_setup = None
+            if not args.navigation_only and args.scroll_zoom is not None:
+                scroll_setup = step(str(args.scroll_zoom).encode())[0]
+                scroll_setup += step(b"g")[0]
+            pan_samples = [] if args.navigation_only else [step(b"\x1b[B") for _ in range(args.scroll_steps)]
+            pan = [sample[0] for sample in pan_samples]
             zoom = [] if args.navigation_only else [step(key)[0] for key in (b"+", b"-", b"+", b"-")]
             errors.seek(0)
             stages = {}
@@ -135,6 +146,8 @@ def main():
                 "revisit_median_ms": statistics.median(revisits),
                 "frame_bytes": sizes,
                 "pan_ms": pan,
+                "pan_bytes": [sample[1] for sample in pan_samples],
+                "scroll_setup_ms": scroll_setup,
                 "zoom_ms": zoom,
                 "stages_ms": stages,
                 "stage_medians_ms": {key: statistics.median(values) for key, values in stages.items()},

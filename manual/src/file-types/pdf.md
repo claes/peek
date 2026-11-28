@@ -27,11 +27,16 @@ and displays it through the shared image pipeline, using native graphics when su
 - To step to the next or previous page, press `n` or `p`. The status line shows `page X/Y`.
 - To zoom and pan, use the standard keys. For details, see [Zoom and pan](../viewer/zoom-pan.md).
 
-Native views choose page resolution from the terminal size and zoom level. peek keeps recently
-viewed pages and prepared viewports in memory-limited caches, so returning to a retained page avoids
-repeating that work. Resizing or changing render settings prepares the visible viewport again and
-reuses an existing source image when it has enough detail. Zooming can request a sharper source.
-Pages beyond the cache budgets must render again when revisited.
+Native views render at terminal pixel resolution. In Kitty, vertical scrolling reuses an uploaded
+image band when possible. Movement inside that band changes the displayed rows without rendering or
+uploading pixels again. Reaching a band boundary prepares a replacement while the old image remains
+visible. Bands use up to two screen heights. Pixel and memory limits can reduce the band height.
+Preparing extra rows can make page changes slower.
+
+peek keeps prepared viewports and bands in memory-limited caches. Changing the page, zoom, width,
+terminal size, or rendering settings selects a different cached image or prepares a new one. Pages
+beyond the cache budgets render again when revisited. Automatic and checkerboard backgrounds with
+outer margins use individual viewports to preserve their background behavior.
 
 To turn the **reconstructed-text overlay** on or off, press `o`. The overlay writes the real words
 from the PDF's text layer over the rendered glyph cells, at their positions on the page. When you

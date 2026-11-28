@@ -1,4 +1,4 @@
-//! Native protocol selection and one active encoded image. Only this
+//! Native protocol selection, retained image slices, and deferred upload cleanup. Only this
 //! layer knows terminal protocol IDs; readers supply immutable pixels.
 
 use std::io::{self, IsTerminal, Write};
@@ -18,6 +18,7 @@ use ratatui_image::protocol::Protocol;
 use ratatui_image::protocol::iterm2::Iterm2;
 use ratatui_image::protocol::kitty::Kitty;
 use ratatui_image::protocol::sixel::Sixel;
+use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 
 use crate::viewer::image_render::{BitmapFrame, GraphicsCapabilities, ImageMode};
 
@@ -25,17 +26,32 @@ use crate::viewer::image_render::{BitmapFrame, GraphicsCapabilities, ImageMode};
 pub(super) struct Graphics {
     pub capabilities: GraphicsCapabilities,
     pub encoded: Option<Encoded>,
+    retired: Vec<u32>,
 }
 
 pub(super) struct Encoded {
     pub frame: BitmapFrame,
-    pub protocol: Protocol,
+    protocol: NativeProtocol,
     kitty_id: Option<u32>,
+}
+
+enum NativeProtocol {
+    Kitty(SlicedProtocol),
+    Other(Protocol),
 }
 
 impl Encoded {
     pub fn render(&self, frame: &mut ratatui::Frame, area: Rect) {
-        frame.render_widget(Image::new(&self.protocol), area);
+        match &self.protocol {
+            NativeProtocol::Kitty(protocol) => frame.render_widget(
+                SlicedImage::new(
+                    protocol,
+                    SignedPosition::from((0, -(self.frame.row_offset as i16))),
+                ),
+                area,
+            ),
+            NativeProtocol::Other(protocol) => frame.render_widget(Image::new(protocol), area),
+        }
         if let Some(id) = self.kitty_id {
             // Underline color encodes the virtual placement ID, not a
             // visible text color. Every placeholder must select our slot.
@@ -53,7 +69,7 @@ impl Encoded {
                     "{}\x1b_Ga=p,U=1,i={id},p=1,c={},r={},q=2\x1b\\",
                     cell.symbol(),
                     self.frame.cols,
-                    self.frame.rows
+                    self.frame.source_rows
                 );
                 cell.set_symbol(&symbol);
             }
@@ -92,19 +108,36 @@ impl Graphics {
     }
 
     pub fn prepare(&mut self, bitmap: Option<&BitmapFrame>) -> Result<()> {
-        if self
-            .encoded
-            .as_ref()
-            .zip(bitmap)
-            .is_some_and(|(old, new)| old.frame.same_content(new))
+        if let Some(frame) = bitmap {
+            validate_slice(frame)?;
+        }
+        if let Some((old, new)) = self.encoded.as_mut().zip(bitmap)
+            && old.frame.same_image(new)
         {
+            old.frame = new.clone();
             return Ok(());
         }
-        // Encode before deleting the visible image so a failed encoder
-        // leaves cleanup ownership intact.
+        // Encoding errors leave the visible upload and its ownership intact.
         let next = bitmap.map(encode).transpose()?;
-        self.clear();
+        if let Some(old) = self.encoded.take()
+            && let Some(id) = old.kitty_id
+        {
+            self.retired.push(id);
+        }
         self.encoded = next;
+        Ok(())
+    }
+
+    pub fn needs_synchronized_update(&self) -> bool {
+        self.encoded.as_ref().is_some_and(|e| e.kitty_id.is_some()) || !self.retired.is_empty()
+    }
+
+    /// Retire uploads only after the replacement image or text has been drawn.
+    pub fn finish_frame(&mut self, out: &mut impl Write) -> io::Result<()> {
+        while let Some(&id) = self.retired.last() {
+            delete_kitty(out, id)?;
+            self.retired.pop();
+        }
         Ok(())
     }
 
@@ -112,10 +145,11 @@ impl Graphics {
         if let Some(encoded) = self.encoded.take()
             && let Some(id) = encoded.kitty_id
         {
-            let mut out = io::stdout();
-            let _ = delete_kitty(&mut out, id);
-            let _ = out.flush();
+            self.retired.push(id);
         }
+        let mut out = io::stdout();
+        let _ = self.finish_frame(&mut out);
+        let _ = out.flush();
     }
 }
 
@@ -181,35 +215,51 @@ fn capabilities(responses: &[Response], blacklist: bool) -> GraphicsCapabilities
     caps
 }
 
+fn validate_slice(frame: &BitmapFrame) -> Result<()> {
+    anyhow::ensure!(
+        frame.cols > 0
+            && frame.rows > 0
+            && frame.source_rows > 0
+            && u32::from(frame.row_offset) + u32::from(frame.rows) <= u32::from(frame.source_rows),
+        "empty native image viewport"
+    );
+    anyhow::ensure!(
+        frame.protocol == ImageMode::Kitty
+            || (frame.row_offset == 0 && frame.source_rows == frame.rows),
+        "sliced image requires Kitty graphics"
+    );
+    Ok(())
+}
+
 fn encode(frame: &BitmapFrame) -> Result<Encoded> {
     let _timing = crate::viewer::profile::PdfTimer::start("protocol_encode");
     anyhow::ensure!(
         frame.width > 0 && frame.height > 0 && frame.width <= 4096 && frame.height <= 4096,
         "native image exceeds the viewport pixel budget"
     );
-    anyhow::ensure!(
-        frame.cols > 0 && frame.rows > 0,
-        "empty native image viewport"
-    );
     let pixels = RgbaImage::from_raw(frame.width, frame.height, frame.rgba.to_vec())
         .context("invalid native image pixel buffer")?;
     let image = DynamicImage::ImageRgba8(pixels);
-    let size = Size::new(frame.cols, frame.rows);
+    let size = Size::new(frame.cols, frame.source_rows);
     let mut kitty_id = None;
     let protocol = match frame.protocol {
         ImageMode::Kitty => {
             // ratatui-image 11 uses a 297-entry placeholder coordinate
             // table. Reject larger grids instead of silently clipping them.
             anyhow::ensure!(
-                frame.cols <= 297 && frame.rows <= 297,
+                frame.cols <= 297 && frame.source_rows <= 297,
                 "Kitty placeholder viewport exceeds 297 cells on an axis"
             );
             let id = next_kitty_id();
             kitty_id = Some(id);
-            Protocol::Kitty(Kitty::new(image, size, id, false, false)?)
+            NativeProtocol::Kitty(SlicedProtocol::Kitty(Kitty::new(
+                image, size, id, false, false,
+            )?))
         }
-        ImageMode::Sixel => Protocol::Sixel(Sixel::new(image, size, false)?),
-        ImageMode::Iterm2 => Protocol::ITerm2(Iterm2::new(image, size, false)?),
+        ImageMode::Sixel => NativeProtocol::Other(Protocol::Sixel(Sixel::new(image, size, false)?)),
+        ImageMode::Iterm2 => {
+            NativeProtocol::Other(Protocol::ITerm2(Iterm2::new(image, size, false)?))
+        }
         _ => anyhow::bail!("expected a native image protocol"),
     };
     Ok(Encoded {
@@ -262,6 +312,71 @@ mod tests {
     }
 
     #[test]
+    fn slice_moves_reuse_upload_and_replacements_retire_only_after_draw() {
+        let bitmap = BitmapFrame {
+            rgba: Arc::from([255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255]),
+            width: 1,
+            height: 3,
+            cols: 1,
+            rows: 2,
+            source_rows: 3,
+            row_offset: 0,
+            protocol: ImageMode::Kitty,
+        };
+        let mut graphics = Graphics::default();
+        graphics.prepare(Some(&bitmap)).expect("first upload");
+        let id = graphics
+            .encoded
+            .as_ref()
+            .and_then(|e| e.kitty_id)
+            .expect("ID");
+        let moved = BitmapFrame {
+            row_offset: 1,
+            ..bitmap.clone()
+        };
+        assert!(bitmap.same_image(&moved));
+        assert!(!bitmap.same_content(&moved));
+        graphics.prepare(Some(&moved)).expect("pan");
+        assert_eq!(graphics.encoded.as_ref().and_then(|e| e.kitty_id), Some(id));
+        assert_eq!(
+            graphics.encoded.as_ref().expect("encoded").frame.row_offset,
+            1
+        );
+        assert!(graphics.retired.is_empty());
+        let invalid = BitmapFrame {
+            row_offset: 2,
+            ..bitmap.clone()
+        };
+        assert!(graphics.prepare(Some(&invalid)).is_err());
+        assert_eq!(graphics.encoded.as_ref().and_then(|e| e.kitty_id), Some(id));
+        let next = BitmapFrame {
+            rgba: Arc::from([200u8; 12]),
+            ..bitmap
+        };
+        graphics.prepare(Some(&next)).expect("replace");
+        let next_id = graphics
+            .encoded
+            .as_ref()
+            .and_then(|e| e.kitty_id)
+            .expect("next ID");
+        assert_ne!(id, next_id);
+        assert_eq!(graphics.retired, vec![id]);
+        let mut bytes = b"new-image-placed".to_vec();
+        graphics.finish_frame(&mut bytes).expect("retire");
+        assert_eq!(
+            bytes,
+            format!("new-image-placed\x1b_Ga=d,d=I,i={id},q=2\x1b\\").as_bytes()
+        );
+        graphics.prepare(None).expect("text view");
+        assert!(graphics.needs_synchronized_update());
+        assert_eq!(graphics.retired, vec![next_id]);
+        graphics
+            .finish_frame(&mut bytes)
+            .expect("delete active upload");
+        assert!(!graphics.needs_synchronized_update());
+    }
+
+    #[test]
     fn unchanged_pixels_reuse_encoding_and_cleanup_targets_only_owned_id() {
         let bitmap = BitmapFrame {
             rgba: Arc::from([255, 0, 0, 255]),
@@ -269,6 +384,8 @@ mod tests {
             height: 1,
             cols: 1,
             rows: 1,
+            source_rows: 1,
+            row_offset: 0,
             protocol: ImageMode::Kitty,
         };
         let mut graphics = Graphics::default();

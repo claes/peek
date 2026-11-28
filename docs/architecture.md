@@ -498,19 +498,22 @@ conversion.
 `BitmapFrame` carries shared RGBA pixels, dimensions, the cell rectangle, and the chosen protocol.
 `Window` and `PagedRender` can carry it alongside text. The bin caches the render result without
 owning protocol objects. `screen_graphics` owns capability detection and a single active encoded
-`ratatui-image` protocol. It deletes owned Kitty uploads when replaced or dropped.
+`ratatui-image` protocol. It defers deletion of replaced Kitty uploads until the new frame is drawn
+inside a synchronized update. Shutdown also deletes owned uploads. Pixel identity and placement
+identity are separate, so changing a retained band's visible row offset reuses its encoded protocol
+and upload.
 
 `ImageView` and the shared paged-image helper crop the source before encoding. Native intermediates
 stay viewport-sized and have a 4096-pixel maximum axis. File readers retain their existing source
-caches and input guards. PDF native views render directly into the visible bitmap at terminal pixel
-resolution, with logical page geometry independent of rasterization. Each PDF has byte-bounded
-caches for prepared native viewports and whole-page source rasters used by glyphs, overlays, and the
-direct-render fallback. Shared source ownership avoids full-page copies when no padding is needed.
-See [Image rendering](image-rendering.md#pdf-page-preparation) for limits and measurement
-instructions. Unsupported requests and encoding failures degrade to glyph rendering. Capability
-queries use the library's query generator and response parser over the input layer's bounded
-terminal exchange. This avoids leaving a background stdin reader after a detection timeout. Print
-output remains separate and never queries graphics capabilities.
+caches and input guards. PDF native views render directly into the visible bitmap or a bounded Kitty
+scroll band at terminal pixel resolution, with logical page geometry independent of rasterization.
+Each PDF has byte-bounded caches for prepared native viewports and whole-page source rasters used by
+glyphs, overlays, and the direct-render fallback. Shared source ownership avoids full-page copies
+when no padding is needed. See [Image rendering](image-rendering.md#pdf-page-preparation) for limits
+and measurement instructions. Unsupported requests and encoding failures degrade to glyph rendering.
+Capability queries use the library's query generator and response parser over the input layer's
+bounded terminal exchange. This avoids leaving a background stdin reader after a detection timeout.
+Print output remains separate and never queries graphics capabilities.
 
 ## Image rendering pipeline
 

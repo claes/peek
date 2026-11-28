@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use image::DynamicImage;
 
+use super::band::Band;
 use super::cache::ByteCache;
 use super::package::Doc;
 use super::text_overlay::{self, PageWords};
@@ -84,35 +85,81 @@ impl PdfPageRenderer {
         grid: (u32, u32),
         config: ImageConfig,
         args: RenderArgs,
+        band_rows: Option<u16>,
     ) -> Result<PagedRender> {
         let _timing = crate::viewer::profile::PdfTimer::start("viewport_prepare");
-        let view = ZoomedView {
-            base_cols: grid.0,
-            base_rows: grid.1,
-            term_cols: args.term.cols,
-            term_rows: args.term.rows,
-            zoom: args.zoom.factor(),
-        };
+        let view = native_view(grid, args);
         let (cols, rows) = view.viewport();
         let (cw, ch) = args.graphics.cell_pixels(args.term.cell_h_over_w);
-        let request = PdfViewport::new(
+        let mut request = PdfViewport::new(
             self.page_dimensions(idx)?,
             config.margin,
             view,
             (args.scroll_x, args.scroll_y),
             bounded_pixels(cols, rows, cw, ch),
         )?;
+        if let Some(band_rows) = band_rows {
+            anyhow::ensure!(
+                request.size.1.is_multiple_of(rows),
+                "fractional band row height"
+            );
+            request.size.1 = request.size.1 / rows * u32::from(band_rows);
+        }
         let pixels = self.doc.render_viewport(idx, request)?;
         let config = ImageConfig {
             style_mode: args.style_mode,
             ..config
         };
-        Ok(finish_bitmap(
+        let mut render = finish_bitmap(
             pixels,
             config,
             view,
             args.graphics.resolve(config.mode, args.style_mode),
-        ))
+        );
+        if let Some(band_rows) = band_rows
+            && let Some(bitmap) = &mut render.bitmap
+        {
+            bitmap.source_rows = band_rows;
+        }
+        Ok(render)
+    }
+
+    fn band_viewport(
+        &self,
+        idx: usize,
+        grid: (u32, u32),
+        config: ImageConfig,
+        args: RenderArgs,
+    ) -> Option<PagedRender> {
+        let view = native_view(grid, args);
+        let (cols, rows) = view.viewport();
+        let (cw, ch) = args.graphics.cell_pixels(args.term.cell_h_over_w);
+        let band = Band::new(
+            view,
+            args.scroll_y,
+            bounded_pixels(cols, rows, cw, ch),
+            config,
+            args.graphics.resolve(config.mode, args.style_mode),
+        )?;
+        let args = RenderArgs {
+            scroll_y: band.start,
+            ..args
+        };
+        let mut key = ViewportKey::new(idx, config, args);
+        key.source_rows = band.rows;
+        if let Some(render) = self.viewports.borrow_mut().get(&key) {
+            return Some(band.place(render));
+        }
+        // A failed overscan allocation or render falls through to the normal
+        // viewport and whole-page fallback paths, with independent cache keys.
+        let render = self
+            .direct_viewport(idx, grid, config, args, Some(band.rows))
+            .ok()?;
+        let bitmap = render.bitmap.as_ref()?;
+        self.viewports
+            .borrow_mut()
+            .insert(key, render.clone(), bitmap.rgba.len());
+        Some(band.place(render))
     }
 
     fn sampled_viewport(
@@ -194,13 +241,16 @@ impl PageRenderer for PdfPageRenderer {
                 ));
             }
         };
+        if native && let Some(render) = self.band_viewport(idx, grid, config, args) {
+            return Ok(render);
+        }
         let key = ViewportKey::new(idx, config, args);
         if native && let Some(render) = self.viewports.borrow_mut().get(&key) {
             return Ok(render);
         }
         if native {
             let render = with_fallback(
-                || self.direct_viewport(idx, grid, config, args),
+                || self.direct_viewport(idx, grid, config, args, None),
                 || self.sampled_viewport(idx, width, grid, config, args),
             );
             let render = match render {
@@ -251,6 +301,16 @@ impl PageRenderer for PdfPageRenderer {
     }
 }
 
+fn native_view(grid: (u32, u32), args: RenderArgs) -> ZoomedView {
+    ZoomedView {
+        base_cols: grid.0,
+        base_rows: grid.1,
+        term_cols: args.term.cols,
+        term_rows: args.term.rows,
+        zoom: args.zoom.factor(),
+    }
+}
+
 fn with_fallback<T>(
     direct: impl FnOnce() -> Result<T>,
     fallback: impl FnOnce() -> Result<T>,
@@ -290,6 +350,7 @@ fn cached_bitmap(
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ViewportKey {
     page: usize,
+    source_rows: u16,
     cols: u32,
     rows: u32,
     aspect: u64,
@@ -308,6 +369,7 @@ impl ViewportKey {
     fn new(page: usize, config: ImageConfig, args: RenderArgs) -> Self {
         Self {
             page,
+            source_rows: 0,
             cols: args.term.cols,
             rows: args.term.rows,
             aspect: args.term.cell_h_over_w.to_bits(),
@@ -631,11 +693,15 @@ mod tests {
                             .expect("viewport");
                         assert_eq!((render.effective_cols, render.effective_rows), (ec, er));
                         let bitmap = render.bitmap.expect("native pixels");
+                        let visible_height =
+                            bitmap.height * u32::from(bitmap.rows) / u32::from(bitmap.source_rows);
+                        let pixel_offset = bitmap.height * u32::from(bitmap.row_offset)
+                            / u32::from(bitmap.source_rows);
                         let mut checked = 0;
                         for y in 0..16 {
                             for x in 0..16 {
                                 let px = (2 * x + 1) * bitmap.width / 32;
-                                let py = (2 * y + 1) * bitmap.height / 32;
+                                let py = (2 * y + 1) * visible_height / 32;
                                 let rx = (f64::from(sx)
                                     + (f64::from(px) + 0.5) * f64::from(vc)
                                         / f64::from(bitmap.width))
@@ -643,7 +709,7 @@ mod tests {
                                     * f64::from(4096 + 2 * margin);
                                 let ry = (f64::from(sy)
                                     + (f64::from(py) + 0.5) * f64::from(vr)
-                                        / f64::from(bitmap.height))
+                                        / f64::from(visible_height))
                                     / f64::from(er)
                                     * f64::from(reference_height + 2 * margin);
                                 let nx = (rx - f64::from(margin)) / 4096.0;
@@ -658,7 +724,8 @@ mod tests {
                                 }
                                 let expected_red =
                                     (0.15..0.85).contains(&nx) && (0.2..0.8).contains(&ny);
-                                let offset = ((py * bitmap.width + px) * 4) as usize;
+                                let offset =
+                                    (((py + pixel_offset) * bitmap.width + px) * 4) as usize;
                                 let rgb = &bitmap.rgba[offset..offset + 3];
                                 let actual_red = rgb[0] > 220 && rgb[1] < 40 && rgb[2] < 40;
                                 assert_eq!(
@@ -686,6 +753,92 @@ mod tests {
                 "direct views must not retain source rasters"
             );
         }
+    }
+
+    fn assert_band_scrolling(doc: Doc) {
+        use image::GenericImageView;
+        let renderer = PdfPageRenderer::new(doc);
+        let mut c = config();
+        c.mode = ImageMode::Kitty;
+        let mut a = args(2.0, false);
+        a.style_mode = StyleMode::TrueColor;
+        a.term = TermSize {
+            cols: 40,
+            rows: 24,
+            cell_h_over_w: 2.0,
+        };
+        a.graphics = crate::viewer::image_render::GraphicsCapabilities {
+            kitty: true,
+            cell_width: 8,
+            cell_height: 16,
+            ..Default::default()
+        };
+        let mut warnings = Vec::new();
+        let first = renderer.render_page(0, c, a, &mut warnings).expect("first");
+        let bitmap = first.bitmap.expect("pixels");
+        assert!(bitmap.source_rows > bitmap.rows);
+        let max_y = first.effective_rows - first.viewport_rows;
+        for y in [1, 2, 23, 24, 25, max_y, 0] {
+            a.scroll_y = y;
+            let render = renderer
+                .render_page(0, c, a, &mut warnings)
+                .expect("scroll");
+            let b = render.bitmap.expect("band");
+            if y <= 24 {
+                assert!(
+                    bitmap.same_image(&b),
+                    "scroll must reuse pixels within the band"
+                );
+            }
+            assert!(u32::from(b.row_offset) + u32::from(b.rows) <= u32::from(b.source_rows));
+            let (_, grid) = native_layout(renderer.doc.page_dimensions(0).expect("size"), c, a);
+            let direct = renderer
+                .direct_viewport(0, grid, c, a, None)
+                .expect("direct reference")
+                .bitmap
+                .expect("reference pixels");
+            let visible =
+                image::RgbaImage::from_raw(b.width, b.height, b.rgba.to_vec()).expect("image");
+            let top = u32::from(b.row_offset) * b.height / u32::from(b.source_rows);
+            let height = u32::from(b.rows) * b.height / u32::from(b.source_rows);
+            let cropped = visible.view(0, top, b.width, height).to_image();
+            assert!(
+                cropped.as_raw() == direct.rgba.as_ref(),
+                "band geometry changed at row {y}"
+            );
+        }
+        for background in [Background::Black, Background::White] {
+            c.margin = 16;
+            c.background = background;
+            a.scroll_y = 0;
+            let first = renderer
+                .render_page(0, c, a, &mut warnings)
+                .expect("margin band")
+                .bitmap
+                .expect("pixels");
+            a.scroll_y = 1;
+            let moved = renderer
+                .render_page(0, c, a, &mut warnings)
+                .expect("margin scroll")
+                .bitmap
+                .expect("pixels");
+            assert!(first.same_image(&moved));
+            let (_, grid) = native_layout(renderer.doc.page_dimensions(0).expect("size"), c, a);
+            let direct = renderer
+                .direct_viewport(0, grid, c, a, None)
+                .expect("margin reference")
+                .bitmap
+                .expect("pixels");
+            let image = image::RgbaImage::from_raw(moved.width, moved.height, moved.rgba.to_vec())
+                .expect("image");
+            let top = moved.height / u32::from(moved.source_rows);
+            let height = top * u32::from(moved.rows);
+            assert!(
+                image.view(0, top, moved.width, height).to_image().as_raw() == direct.rgba.as_ref(),
+                "margin background={background:?}"
+            );
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     fn assert_backgrounds_and_colors(doc: Doc) {
@@ -767,6 +920,7 @@ mod tests {
         let Some(doc) = fixture_doc() else { return };
         let scale_fixture = package::render_tests::assert_source_scale();
         package::render_tests::assert_direct_regions();
+        assert_band_scrolling(scale_fixture.clone());
         assert_backgrounds_and_colors(scale_fixture.clone());
         assert_viewport_content_scale(scale_fixture);
 

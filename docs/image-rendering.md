@@ -8,7 +8,9 @@ This document describes native output and the glyph algorithm.
 
 The screen layer owns protocol detection, encoding, and cleanup. File-type modes return immutable
 RGBA pixels and a destination cell rectangle through `Window` or `PagedRender`. The session caches
-that result. The screen retains only the active encoded image. Status updates reuse both caches.
+that result. The screen retains the active encoded image. Replaced Kitty uploads remain visible
+until the new frame is drawn, then peek deletes them inside a synchronized terminal update. A guard
+ends the update on drawing errors and unwinding. Status updates reuse both caches.
 
 For bitmap sources, the renderer uses the existing fit and zoom geometry to crop a source pixel
 region, then resizes that crop to the pixel dimensions of the viewport. Native PDF views instead ask
@@ -62,9 +64,22 @@ can differ from the previous output rendered at a higher resolution because Pdfi
 display resolution. Clipping bounds the destination bitmap, but Pdfium can still parse off-screen
 content or decode an entire embedded image.
 
+Kitty vertical scrolling can retain a band of up to two screen heights. Bands keep the original
+viewport scale and stay within 4096 pixels per axis, 297 source rows, and 8 MiB of pixel data.
+Changing the displayed row offset reuses the same pixel buffer, encoded protocol, and terminal image
+ID through `ratatui-image`'s sliced widget. Band boundaries prepare a new upload. The old upload
+remains visible until replacement. Horizontal movement selects another band. Preparing extra rows
+increases encoding and upload work when opening a page or replacing a band.
+
+Bands require an integer number of output pixels per cell row. Automatic and checkerboard
+backgrounds with outer margins use the ordinary viewport path, because their analysis or pattern
+phase depends on the visible region. Other protocols keep viewport rendering. Band rendering
+failures fall back to ordinary viewport rendering before the whole-page fallback.
+
 Each PDF retains prepared native viewports within 32 MiB. Viewport hits reuse immutable pixel
-buffers. Protocol encoding and upload still occur when the screen replaces its active image.
-Successful direct renders do not populate the source cache.
+buffers. Protocol encoding and upload still occur when the screen replaces its active image. Moving
+within a retained Kitty band does neither. Successful direct renders do not populate the source
+cache.
 
 If direct rendering fails, peek tries the whole-page pipeline. This fallback selects a source width
 of 512, 1024, 2048, or 4096 pixels from viewport density and zoom, including a 25% sampling
@@ -91,15 +106,18 @@ python3 scripts/benchmark-pdf.py target/debug/peek test-books/frankenstein.pdf \
 ```
 
 The script warms navigation before measuring new pages and revisits. It also records pan and zoom
-samples. Run comparison binaries sequentially without competing builds. JSON includes individual
-samples, medians, frame byte counts, and stage timings. Debug-only `PEEK_PDF_PROFILE=1` enables
-stderr timings for document opening, rasterization, viewport preparation, protocol encoding, and
-terminal writes. The harness captures stderr separately so diagnostics do not enter the terminal. Do
-not enable this variable during normal interactive use. Stage timings overlap the overall navigation
-timing and must not be added to it. Cache hits omit the stages they bypass. Viewport substage labels
-include `rasterize_viewport` for direct PDF rasterization and `viewport_copy`, `viewport_resize`,
-`viewport_opacity`, `viewport_composite`, `viewport_rgba`, and `viewport_color`. Stages that the
-selected fast path skips produce no timing entry.
+samples. Use `--scroll-zoom 2 --scroll-steps 90 --samples 1` with the Frankenstein fixture to
+measure movement across band boundaries. `pan_bytes` distinguishes placeholder updates from pixel
+uploads. The harness waits for synchronized frame completion when present. Run comparison binaries
+sequentially without competing builds. JSON includes individual samples, medians, frame byte counts,
+and stage timings. Debug-only `PEEK_PDF_PROFILE=1` enables stderr timings for document opening,
+rasterization, viewport preparation, protocol encoding, and terminal writes. The harness captures
+stderr separately so diagnostics do not enter the terminal. Do not enable this variable during
+normal interactive use. Stage timings overlap the overall navigation timing and must not be added to
+it. Cache hits omit the stages they bypass. Viewport substage labels include `rasterize_viewport`
+for direct PDF rasterization and `viewport_copy`, `viewport_resize`, `viewport_opacity`,
+`viewport_composite`, `viewport_rgba`, and `viewport_color`. Stages that the selected fast path
+skips produce no timing entry.
 
 For a direct comparison of the reference, contiguous-buffer, and combined preparation paths, run the
 development benchmark explicitly. It uses alternating order and five samples per path for RGB,

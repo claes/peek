@@ -181,12 +181,14 @@ Kitty uploads. Session render results retain shared bitmap buffers, but do not r
 objects.
 
 This output bound does not limit source decoding. Existing file and non-file image guards remain in
-force. Native PDF views render directly into a viewport-sized buffer, without a whole-page bitmap or
-resize intermediates. Pdfium can still allocate memory for off-screen content and embedded images.
-The whole-page fallback uses 512-, 1024-, 2048-, or 4096-pixel source buckets selected from viewport
-density and zoom. PDF source rasters have a 32-million-pixel limit before allocation. Portrait pages
-can exceed 4096 pixels in height within that area limit. Glyph and print paths retain the 4096-pixel
-target width. Zoom never allocates a full enlarged page.
+force. Native PDF views render directly into a viewport-sized buffer or a bounded Kitty scroll band,
+without a whole-page bitmap or resize intermediates. Bands use at most two screen heights and 8 MiB
+of pixels, retaining the viewport sampling density. They share the 32 MiB viewport cache rather than
+adding a separate cache. Pdfium can still allocate memory for off-screen content and embedded
+images. The whole-page fallback uses 512-, 1024-, 2048-, or 4096-pixel source buckets selected from
+viewport density and zoom. PDF source rasters have a 32-million-pixel limit before allocation.
+Portrait pages can exceed 4096 pixels in height within that area limit. Glyph and print paths retain
+the 4096-pixel target width. Zoom never allocates a full enlarged page.
 
 Each open PDF retains at most 128 MiB of source pixel buffers and 32 MiB of prepared native viewport
 buffers. Successful direct viewport rendering does not populate the source cache. Each cache also

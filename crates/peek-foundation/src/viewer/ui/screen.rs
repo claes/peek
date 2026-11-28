@@ -101,12 +101,18 @@ impl ScreenBuffer {
         }
         self.status.update(status, cols);
         if let Some(terminal) = &mut self.terminal {
-            if std::mem::take(&mut self.force_redraw) {
-                terminal.clear()?;
-            }
-            let encoded = self.graphics.encoded.as_ref();
+            let synchronized = self.graphics.needs_synchronized_update();
             let _timing = crate::viewer::profile::PdfTimer::start("terminal_write");
-            terminal.draw(|frame| render_frame(frame, &self.lines, &self.status.line, encoded))?;
+            super::screen_sync::draw(&mut io::stdout(), synchronized, |out| {
+                if std::mem::take(&mut self.force_redraw) {
+                    terminal.clear()?;
+                }
+                let encoded = self.graphics.encoded.as_ref();
+                terminal
+                    .draw(|frame| render_frame(frame, &self.lines, &self.status.line, encoded))?;
+                self.graphics.finish_frame(out)?;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -162,6 +168,47 @@ mod tests {
     }
 
     #[test]
+    fn kitty_slice_changes_rows_without_transmitting_pixels_or_overwriting_status() {
+        let bitmap = BitmapFrame {
+            rgba: Arc::from([255u8; 12]),
+            width: 1,
+            height: 3,
+            cols: 2,
+            rows: 2,
+            source_rows: 3,
+            row_offset: 0,
+            protocol: ImageMode::Kitty,
+        };
+        let mut graphics = Graphics::default();
+        graphics.prepare(Some(&bitmap)).expect("encode");
+        let mut terminal = Terminal::new(TestBackend::new(5, 3)).expect("terminal");
+        terminal
+            .draw(|f| render_frame(f, &[], &Line::from("status"), graphics.encoded.as_ref()))
+            .expect("first draw");
+        assert!(terminal.backend().buffer()[(0, 0)].symbol().contains("a=T"));
+        let first = terminal.backend().buffer()[(0, 0)].symbol().to_owned();
+        graphics
+            .prepare(Some(&BitmapFrame {
+                row_offset: 1,
+                ..bitmap
+            }))
+            .expect("pan");
+        terminal
+            .draw(|f| render_frame(f, &[], &Line::from("status"), graphics.encoded.as_ref()))
+            .expect("pan draw");
+        let buffer = terminal.backend().buffer();
+        assert!(!buffer[(0, 0)].symbol().contains("a=T"));
+        assert!(buffer[(0, 0)].symbol().contains("p=1,c=2,r=3"));
+        assert_ne!(buffer[(0, 0)].symbol(), first);
+        assert_eq!(buffer[(0, 2)].symbol(), "s");
+        assert_eq!(
+            buffer[(0, 0)].underline_color,
+            ratatui::style::Color::Rgb(0, 0, 1)
+        );
+        graphics.encoded = None;
+    }
+
+    #[test]
     fn status_redraw_does_not_retransmit_and_text_replaces_graphics() {
         for mode in [ImageMode::Kitty, ImageMode::Sixel, ImageMode::Iterm2] {
             let bitmap = BitmapFrame {
@@ -170,6 +217,8 @@ mod tests {
                 height: 1,
                 cols: 2,
                 rows: 2,
+                source_rows: 2,
+                row_offset: 0,
                 protocol: mode,
             };
             let mut graphics = Graphics::default();

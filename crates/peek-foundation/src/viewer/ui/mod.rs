@@ -16,6 +16,7 @@ pub mod keys;
 pub mod prompt;
 pub mod screen;
 mod screen_graphics;
+mod screen_sync;
 mod screen_text;
 pub mod status;
 pub mod styled;

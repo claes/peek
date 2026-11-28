@@ -63,7 +63,7 @@ crates/
                     pretty_view/gutter/hex/info/about/help/rendered_text<R>); listing/ (ListingMode over
                     ListSource — TreeListSource for TOCs, directory listing); table/ (TableMode +
                     RowsTableMode via RowSource); ui/ (Action/ScreenBuffer [Ratatui output]/screen_text [SGR adapter]/
-                    screen_graphics [ratatui-image cache + cleanup]/Prompt/styled/status/
+                    screen_graphics [ratatui-image cache + cleanup]/screen_sync [guarded frame updates]/Prompt/styled/status/
                     term); profile (opt-in debug pipeline timings); image_render (ImageConfig/ImageMode/BitmapFrame/GraphicsCapabilities/zoom/scroll/ZoomPanState); paged
                     (PagedImageMode<R>); search; wrap_scroll; cell_size; highlight; logo_anim.
                     NB: compose_modes/ViewerState/event loop are NOT here — bin's session layer.

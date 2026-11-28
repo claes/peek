@@ -61,6 +61,8 @@ pub(crate) fn finish_bitmap(
             height: h,
             cols: viewport_cols.min(u16::MAX as u32) as u16,
             rows: viewport_rows.min(u16::MAX as u32) as u16,
+            source_rows: viewport_rows.min(u16::MAX as u32) as u16,
+            row_offset: 0,
             protocol,
         }),
         effective_cols,

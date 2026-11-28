@@ -88,7 +88,7 @@ impl GraphicsCapabilities {
     }
 }
 
-/// An immutable visible bitmap. Arc identity is the screen's cache key;
+/// An immutable bitmap and its visible vertical slice. Arc identity is the screen's cache key;
 /// status updates reuse it without hashing or copying pixel buffers.
 #[derive(Clone)]
 pub struct BitmapFrame {
@@ -97,16 +97,25 @@ pub struct BitmapFrame {
     pub height: u32,
     pub cols: u16,
     pub rows: u16,
+    /// Total encoded rows, including any off-screen band.
+    pub source_rows: u16,
+    /// First visible row within the encoded image.
+    pub row_offset: u16,
     pub protocol: ImageMode,
 }
 
 impl BitmapFrame {
     pub fn same_content(&self, other: &Self) -> bool {
+        self.same_image(other) && self.rows == other.rows && self.row_offset == other.row_offset
+    }
+
+    /// Placement changes reuse the encoded pixels and the terminal upload.
+    pub fn same_image(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.rgba, &other.rgba)
             && self.width == other.width
             && self.height == other.height
             && self.cols == other.cols
-            && self.rows == other.rows
+            && self.source_rows == other.source_rows
             && self.protocol == other.protocol
     }
 }
