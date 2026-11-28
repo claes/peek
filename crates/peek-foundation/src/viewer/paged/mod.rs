@@ -54,6 +54,7 @@ pub struct PageCacheKey {
     pub image_mode: ImageMode,
     pub background: Background,
     pub fit: FitMode,
+    pub rotation: crate::viewer::image_render::Rotation,
 }
 
 impl PageCacheKey {
@@ -65,6 +66,7 @@ impl PageCacheKey {
             image_mode: cfg.mode,
             background: cfg.background,
             fit: cfg.fit,
+            rotation: cfg.rotation,
         }
     }
 }
@@ -180,6 +182,14 @@ pub fn cycle_image_config(action: Action, cfg: &mut ImageConfig) -> Option<Handl
             cfg.mode = cfg.mode.prev();
             Some(Handled::Yes)
         }
+        Action::RotateClockwise => {
+            cfg.rotation = cfg.rotation.clockwise();
+            Some(Handled::Yes)
+        }
+        Action::RotateCounterclockwise => {
+            cfg.rotation = cfg.rotation.counterclockwise();
+            Some(Handled::Yes)
+        }
         Action::CycleFitMode => {
             cfg.fit = cfg.fit.next();
             Some(Handled::Yes)
@@ -206,6 +216,12 @@ pub const CYCLE_IMAGE_MODE_HELP: HelpEntry = (
 pub const CYCLE_FIT_HELP: HelpEntry = (
     &[Action::CycleFitMode],
     "Cycle fit (contain / width / height)",
+);
+
+/// Rotation controls shared by all image views.
+pub const ROTATION_HELP: HelpEntry = (
+    &[Action::RotateClockwise, Action::RotateCounterclockwise],
+    "Rotate 90° clockwise / counterclockwise",
 );
 
 /// Viewport-sized ASCII render of one page at the current zoom + pan
@@ -351,6 +367,7 @@ mod tests {
     #[test]
     fn image_config_help_pinned_to_handler() {
         let mut cfg = ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),
@@ -361,7 +378,12 @@ mod tests {
         };
         // Every key the shared help rows advertise is one the handler
         // actually consumes.
-        for (keys, _) in [CYCLE_BACKGROUND_HELP, CYCLE_IMAGE_MODE_HELP, CYCLE_FIT_HELP] {
+        for (keys, _) in [
+            CYCLE_BACKGROUND_HELP,
+            CYCLE_IMAGE_MODE_HELP,
+            CYCLE_FIT_HELP,
+            ROTATION_HELP,
+        ] {
             for &action in keys {
                 assert!(
                     cycle_image_config(action, &mut cfg).is_some(),

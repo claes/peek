@@ -13,6 +13,12 @@ view, and font specimens.
 | `1`..`9` | Jump to a whole-number zoom level, from 1× to 9×        |
 | Arrows   | Pan the zoomed viewport. At 1×, scroll in the fit mode. |
 
+## Rotation
+
+Image views also support quarter-turn rotation with `r` clockwise and `R` counterclockwise. Rotating
+keeps the selected fit mode, recalculates its geometry, and resets zoom and pan. Use `--rotate -90`
+to select a counterclockwise turn when opening a file.
+
 ## Anchoring
 
 Zoom anchors on the center of the viewport. When you press `+` or `-`, the pixel at the center stays

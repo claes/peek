@@ -253,7 +253,9 @@ impl ImageView {
             return Some(Handled::Yes);
         }
         let h = cycle_image_config(action, &mut self.config)?;
-        if action == Action::CycleFitMode {
+        if action.is_rotation() {
+            self.pan = ZoomPanState::new();
+        } else if action == Action::CycleFitMode {
             self.pan.reset_pan();
         }
         Some(h)
@@ -281,6 +283,9 @@ impl ImageView {
             ),
             (self.config.fit.label().to_string(), theme.label),
         ];
+        if self.config.rotation.degrees() != 0 {
+            out.push((format!("{}°", self.config.rotation.degrees()), theme.label));
+        }
         if !self.pan.zoom.is_one() {
             out.push((self.pan.zoom.label(), theme.label));
         }

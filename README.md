@@ -1,5 +1,7 @@
 # peek
 
+Use `--rotate -90` for a counterclockwise quarter-turn, or press `r` / `R` in image views.
+
 Static image views, including PDF pages, use Kitty, Sixel, or iTerm2 graphics when supported. Use
 `--image-mode full` for glyph art. Printing and multiplexer sessions retain glyph rendering.
 

@@ -51,6 +51,7 @@ pub(super) fn assert_rendering(pdfium: &Pdfium) {
                         offset,
                         page_size: (100.0, 100.0),
                         content_bounds: super::viewport::ContentBounds::PAGE,
+                        rotation: Default::default(),
                     }
                     .render(&page)
                     .expect("render");
@@ -107,6 +108,7 @@ pub(super) fn assert_rendering(pdfium: &Pdfium) {
                                 StyleMode::Ansi256,
                             ] {
                                 let config = ImageConfig {
+                                    rotation: Default::default(),
                                     mode: ImageMode::Kitty,
                                     width: 0,
                                     margin: 0,

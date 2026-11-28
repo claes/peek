@@ -28,6 +28,7 @@ pub(crate) enum ImageKind {
 /// layout even when the terminal keeps the same row and column counts.
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct CacheKey {
+    rotation: crate::viewer::image_render::Rotation,
     term_cols: u32,
     term_rows: u32,
     cell_aspect: u64,
@@ -46,6 +47,7 @@ struct CacheKey {
 impl CacheKey {
     fn build(config: &ImageConfig, term: TermSize, zoom_bucket: u32) -> Self {
         Self {
+            rotation: config.rotation,
             term_cols: term.cols,
             term_rows: term.rows,
             cell_aspect: term.cell_h_over_w.to_bits(),
@@ -83,6 +85,7 @@ const IMAGE_ACTIONS: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ScrollLeft, Action::ScrollRight],
         "Scroll left / right (FitHeight)",
@@ -126,7 +129,24 @@ impl ImageRenderMode {
         if stale {
             let config = self.view.render_config();
             let prep = match self.kind {
-                ImageKind::Raster => render::prepare_raster(&self.source, &config, term)?,
+                ImageKind::Raster => {
+                    if let Some(cached) = &self.cache
+                        && cached.key.margin == key.margin
+                    {
+                        // Prepared sources retain original pixels and padding, so a
+                        // view change does not decode or copy the full image again.
+                        render::prepare_shared(
+                            std::sync::Arc::clone(&cached.prep.source),
+                            &ImageConfig {
+                                margin: 0,
+                                ..config
+                            },
+                            term,
+                        )
+                    } else {
+                        render::prepare_raster(&self.source, &config, term)?
+                    }
+                }
                 ImageKind::Svg => {
                     render::prepare_svg(&self.source, &config, term, key.zoom_bucket)?
                 }
@@ -229,5 +249,86 @@ impl Mode for ImageRenderMode {
 
     fn status_segments(&self, theme: &PeekTheme) -> Vec<(String, Color)> {
         self.view.status_segments(theme)
+    }
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use std::sync::Arc;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+    use crate::viewer::image_render::{Background, FitMode, Rotation, TermSize, ZoomLevel};
+    use crate::viewer::ui::keys;
+
+    #[test]
+    fn rotation_keys_refit_and_reuse_pixels_without_reading_the_source() {
+        let config = ImageConfig {
+            rotation: Rotation::Deg0,
+            mode: ImageMode::Kitty,
+            width: 0,
+            background: Background::White,
+            margin: 0,
+            style_mode: peek_theme::StyleMode::TrueColor,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        };
+        let source = Arc::new(image::DynamicImage::new_rgb8(80, 40));
+        let term = TermSize {
+            cols: 80,
+            rows: 40,
+            cell_h_over_w: 2.0,
+        };
+        let mut mode = ImageRenderMode::new(
+            InputSource::File("/missing/rotation-test.png".into()),
+            config,
+            ImageKind::Raster,
+        );
+        mode.view.graphics.kitty = true;
+        mode.cache = Some(CachedFrame {
+            key: CacheKey::build(&config, term, 1),
+            prep: render::prepare_shared(Arc::clone(&source), &config, term),
+        });
+        mode.view.pan.zoom = ZoomLevel::new(3.0);
+        mode.view.pan.scroll_x = 7;
+        mode.view.pan.scroll_y = 9;
+        for (key, expected) in [
+            ('r', Rotation::Deg90),
+            ('r', Rotation::Deg180),
+            ('R', Rotation::Deg90),
+            ('R', Rotation::Deg0),
+        ] {
+            let action = keys::dispatch(
+                KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
+                mode.extra_actions(),
+            )
+            .expect("rotation key");
+            assert!(matches!(mode.handle(action), Handled::Yes));
+            assert_eq!(mode.view.config.rotation, expected);
+            assert_eq!(mode.view.config.fit, FitMode::Contain);
+            assert!(mode.view.pan.zoom.is_one());
+            assert_eq!((mode.view.pan.scroll_x, mode.view.pan.scroll_y), (0, 0));
+            let key = CacheKey::build(&mode.view.render_config(), term, 1);
+            mode.ensure_prepared(key, term)
+                .expect("rotation must not reopen the missing source file");
+            assert!(Arc::ptr_eq(
+                &source,
+                &mode.cache.as_ref().unwrap().prep.source
+            ));
+        }
+        let raw = [(&[Action::ToggleRawSource][..], "raw")];
+        let table = [(&[Action::ReflowWidths][..], "reflow")];
+        assert_eq!(
+            keys::dispatch(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE), &raw),
+            Some(Action::ToggleRawSource)
+        );
+        assert_eq!(
+            keys::dispatch(
+                KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE),
+                &table
+            ),
+            Some(Action::ReflowWidths)
+        );
     }
 }

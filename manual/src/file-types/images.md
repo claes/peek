@@ -94,6 +94,23 @@ The regular [scroll keys](../keyboard-shortcuts.md#navigation) move along the ax
 In `FitWidth`, they scroll vertically. In `FitHeight`, they scroll horizontally. The keys that jump
 to the top and bottom go to the top-left and bottom-right corners.
 
+## Rotation
+
+Press `r` to rotate 90° clockwise or `R` to rotate 90° counterclockwise. The current fit mode
+applies to the rotated dimensions. Each turn resets zoom to 1× and scrolling to the origin. Four
+turns restore the original orientation. Animated images keep playing from the current frame.
+
+To set the initial rotation, use a signed multiple of 90:
+
+```sh
+peek photo.jpg --rotate -90
+peek book.pdf --rotate 90 --fit width-smart
+```
+
+Positive angles turn clockwise. Negative angles turn counterclockwise. The default is `0`. Rotation
+affects image views and printed image rendering. It does not modify source files or extracted
+images. In text and table views, `r` and `R` keep their existing meanings.
+
 ## Zoom
 
 For the keys and how zoom works, see [Zoom and pan](../viewer/zoom-pan.md).

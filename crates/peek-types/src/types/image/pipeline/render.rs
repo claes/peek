@@ -509,10 +509,24 @@ pub(crate) fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicIma
 /// pre-composite means animation prep stays cheap — compositing a
 /// full-res alpha frame every tick would be the dominant cost otherwise.
 pub struct PreparedImage {
+    pub rotation: crate::viewer::image_render::Rotation,
     pub composited: Option<DynamicImage>,
     pub source: Arc<DynamicImage>,
     pub cols: u32,
     pub rows: u32,
+}
+
+pub(crate) fn rotate_pixels(
+    image: DynamicImage,
+    rotation: crate::viewer::image_render::Rotation,
+) -> DynamicImage {
+    use crate::viewer::image_render::Rotation;
+    match rotation {
+        Rotation::Deg0 => image,
+        Rotation::Deg90 => image.rotate90(),
+        Rotation::Deg180 => image.rotate180(),
+        Rotation::Deg270 => image.rotate270(),
+    }
 }
 
 /// Run the load → margin → resize → composite pipeline for a raster source.
@@ -540,10 +554,11 @@ pub fn prepare_shared(
     } else {
         Arc::new(add_margin(Arc::unwrap_or_clone(img), config.margin))
     };
-    let (img_w, img_h) = img.dimensions();
+    let (img_w, img_h) = config.rotation.dimensions(img.dimensions());
     let (cols, rows) = compute_grid(img_w, img_h, term, config.width, config.fit);
     if config.mode.is_native() {
         return PreparedImage {
+            rotation: config.rotation,
             source: img,
             composited: None,
             cols,
@@ -555,10 +570,15 @@ pub fn prepare_shared(
         ImageMode::Ascii => (cols, rows),
         _ => (cols * CELL_W, rows * CELL_H),
     };
-    let resized = img.resize_exact(px_w, px_h, image::imageops::FilterType::Lanczos3);
+    let (source_w, source_h) = config.rotation.dimensions((px_w, px_h));
+    let resized = rotate_pixels(
+        img.resize_exact(source_w, source_h, image::imageops::FilterType::Lanczos3),
+        config.rotation,
+    );
     let composited = composite_with_bg(resized, config.background);
 
     PreparedImage {
+        rotation: config.rotation,
         composited: Some(composited),
         source: img,
         cols,
@@ -612,17 +632,28 @@ pub(crate) fn render_prepared_zoomed(
     let mut scroll_y = scroll_y;
     zv.clamp_scroll(&mut scroll_x, &mut scroll_y);
 
-    let roi = zv.pixel_roi(
-        prep.source.width(),
-        prep.source.height(),
-        scroll_x,
-        scroll_y,
-    );
-    let crop = prep.source.crop_imm(roi.x, roi.y, roi.w, roi.h);
+    let (source_w, source_h) = prep
+        .rotation
+        .dimensions((prep.source.width(), prep.source.height()));
+    let roi = zv.pixel_roi(source_w, source_h, scroll_x, scroll_y);
+    let crop = if prep.rotation.degrees() == 0 {
+        Some(prep.source.crop_imm(roi.x, roi.y, roi.w, roi.h))
+    } else {
+        None
+    };
 
     let full_window = GridWindow::full(viewport_cols, viewport_rows);
     let resize_to = |w: u32, h: u32| -> DynamicImage {
-        let resized = crop.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
+        let resized = if let Some(crop) = &crop {
+            crop.resize_exact(w, h, image::imageops::FilterType::Lanczos3)
+        } else {
+            super::super::native_render::resize_oriented_viewport(
+                &prep.source,
+                prep.rotation,
+                roi,
+                (w, h),
+            )
+        };
         // Source is held pre-composite so animation per-tick prep stays
         // cheap; composite the small viewport-sized crop here.
         composite_with_bg(resized, config.background)
@@ -837,7 +868,8 @@ fn prepare_svg_inner(
     let margin = config.margin;
     let padded_w = svg_w + margin * 2;
     let padded_h = svg_h + margin * 2;
-    let (cols, rows) = compute_grid(padded_w, padded_h, term, config.width, config.fit);
+    let (oriented_w, oriented_h) = config.rotation.dimensions((padded_w, padded_h));
+    let (cols, rows) = compute_grid(oriented_w, oriented_h, term, config.width, config.fit);
 
     let bucket = zoom_bucket.max(1);
     let (base_px_w, base_px_h) = match config.mode.glyph_fallback() {
@@ -850,8 +882,9 @@ fn prepare_svg_inner(
     // terminal grid times a deep zoom bucket would otherwise reach
     // multi-GB pixmaps. Past the cap zoom still works, the crop just
     // upscales instead of re-rasterising sharper.
-    let px_w = cap_raster_axis(base_px_w, bucket);
-    let px_h = cap_raster_axis(base_px_h, bucket);
+    let (original_base_w, original_base_h) = config.rotation.dimensions((base_px_w, base_px_h));
+    let px_w = cap_raster_axis(original_base_w, bucket);
+    let px_h = cap_raster_axis(original_base_h, bucket);
     let scale_x = px_w as f64 / padded_w as f64;
     let scale_y = px_h as f64 / padded_h as f64;
     let target_margin_x = (margin as f64 * scale_x).round() as u32;
@@ -881,12 +914,20 @@ fn prepare_svg_inner(
         let resized = if bucket == 1 {
             pre_composite.clone()
         } else {
-            pre_composite.resize_exact(base_px_w, base_px_h, image::imageops::FilterType::Lanczos3)
+            pre_composite.resize_exact(
+                original_base_w,
+                original_base_h,
+                image::imageops::FilterType::Lanczos3,
+            )
         };
-        Some(composite_with_bg(resized, config.background))
+        Some(composite_with_bg(
+            rotate_pixels(resized, config.rotation),
+            config.background,
+        ))
     };
 
     Ok(PreparedImage {
+        rotation: config.rotation,
         source: Arc::new(pre_composite),
         composited,
         cols,
@@ -903,6 +944,7 @@ mod tests {
     fn native_preparation_shares_unpadded_pixels() {
         let source = Arc::new(DynamicImage::new_rgba8(64, 96));
         let config = ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::Kitty,
             width: 0,
             background: Background::White,

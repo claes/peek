@@ -424,6 +424,12 @@ peek adds a synthetic TOC of those images next to Read. To pull one out through 
 pipeline, press `e` or pass `--extract`. Plain RTF files without embedded images keep the single
 view.
 
+Image-rendering views support `r` clockwise and `R` counterclockwise rotation in 90° steps.
+`--rotate` sets the initial angle, including negative counterclockwise values. Rotation recalculates
+fit geometry and resets zoom and pan. It applies to native and glyph rendering, including SVG,
+animations, font specimens, previews, covers, PDF, and comics. Document rotation persists across
+pages. Original files and extracted images are unchanged.
+
 #### PDF / Adobe Illustrator ✅
 
 The `f` key cycles ordinary and smart variants of containment, width, and height fitting. The

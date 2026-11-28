@@ -119,6 +119,7 @@ mod tests {
 
     fn config(fit: FitMode) -> ImageConfig {
         ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),

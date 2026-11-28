@@ -61,6 +61,30 @@ still use the shared color policy. Lanczos3, source geometry, zoom, pan, margins
 limits remain unchanged. Tests compare output bytes with the previous preparation algorithm across
 pixel formats, backgrounds, and color modes.
 
+## Quarter-turn rotation
+
+`ImageConfig.rotation` stores a normalized clockwise quarter-turn shared by image views. The
+`--rotate` option accepts signed integer multiples of 90. Mode-local `r` and `R` actions change the
+angle, reset zoom and pan, and preserve the selected fit mode. Rotation belongs to the current image
+view and persists across document pages or animation frames. Preparation and viewport cache keys
+include it even at 180°, where dimensions do not change.
+
+Prepared images keep their original source pixels and carry rotation metadata. Grid calculations use
+oriented dimensions. Native and zoomed glyph paths map an oriented viewport rectangle back to
+original pixel storage, resize that region to the required output dimensions, and rotate the resized
+pixels. Quarter-turns swap the resize axes. Base glyph preparation rotates resized pixels before
+matching glyphs. No full-resolution rotated source is retained. Static raster cache misses reuse the
+previous source when padding is unchanged, avoiding another decode. SVG sampling uses the oriented
+grid to select an original-coordinate raster target. Animation playback and extraction remain
+unchanged.
+
+PDF rotation composes an affine matrix over Pdfium's existing display transform, which already
+includes intrinsic page rotation and CropBoxes. Paper clipping stays in destination coordinates,
+including custom padding. Smart bounds are cached in the original displayed orientation and
+transformed for fitting without repeating detection. Retained Kitty bands use rotated geometry. The
+reconstructed-text overlay is suppressed at nonzero angles because terminal text cannot rotate with
+the page. Its enabled setting is retained for the upright view.
+
 ## PDF page preparation
 
 Native PDF views render the visible page region directly at terminal pixel resolution. An explicit

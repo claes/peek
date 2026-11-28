@@ -75,6 +75,7 @@ mod tests {
 
     fn config() -> ImageConfig {
         ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::Kitty,
             margin: 0,
             width: 0,

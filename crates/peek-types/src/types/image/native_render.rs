@@ -43,10 +43,13 @@ pub(crate) fn render_bitmap(
     let (viewport_cols, viewport_rows) = view.viewport();
     let (mut sx, mut sy) = scroll;
     view.clamp_scroll(&mut sx, &mut sy);
-    let roi = view.pixel_roi(prep.source.width(), prep.source.height(), sx, sy);
+    let (source_w, source_h) = prep
+        .rotation
+        .dimensions((prep.source.width(), prep.source.height()));
+    let roi = view.pixel_roi(source_w, source_h, sx, sy);
     let (cw, ch) = graphics.cell_pixels(term.cell_h_over_w);
     let (w, h) = bounded_pixels(viewport_cols, viewport_rows, cw, ch);
-    let resized = resize_viewport(&prep.source, roi, (w, h));
+    let resized = resize_oriented_viewport(&prep.source, prep.rotation, roi, (w, h));
     Some(finish_bitmap(
         resized,
         config,
@@ -99,6 +102,18 @@ fn contiguous_roi_fits(roi: PixelRoi) -> bool {
         .saturating_mul(u64::from(roi.h))
         .saturating_mul(4)
         <= MAX_CONTIGUOUS_ROI_BYTES
+}
+
+/// Resize the original source region before rotating the bounded output.
+pub(crate) fn resize_oriented_viewport(
+    source: &DynamicImage,
+    rotation: crate::viewer::image_render::Rotation,
+    roi: PixelRoi,
+    size: (u32, u32),
+) -> DynamicImage {
+    let roi = rotation.inverse_roi((source.width(), source.height()), roi);
+    let resized = resize_viewport(source, roi, rotation.dimensions(size));
+    super::pipeline::render::rotate_pixels(resized, rotation)
 }
 
 fn resize_viewport(source: &DynamicImage, roi: PixelRoi, size: (u32, u32)) -> DynamicImage {
@@ -180,6 +195,7 @@ mod tests {
 
     fn config(background: Background, style_mode: StyleMode) -> ImageConfig {
         ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::Kitty,
             width: 0,
             background,
@@ -459,6 +475,42 @@ mod tests {
     }
 
     #[test]
+    fn oriented_windows_match_rotated_source_and_keep_output_bounded() {
+        use crate::viewer::image_render::Rotation;
+        let source = DynamicImage::ImageRgb8(image::RgbImage::from_fn(70, 50, |x, y| {
+            image::Rgb([x as u8 * 3, y as u8 * 5, 77])
+        }));
+        for rotation in [
+            Rotation::Deg0,
+            Rotation::Deg90,
+            Rotation::Deg180,
+            Rotation::Deg270,
+        ] {
+            let full = super::super::pipeline::render::rotate_pixels(source.clone(), rotation);
+            for roi in [
+                PixelRoi {
+                    x: 0,
+                    y: 0,
+                    w: 7,
+                    h: 9,
+                },
+                PixelRoi {
+                    x: 10,
+                    y: 17,
+                    w: 23,
+                    h: 19,
+                },
+            ] {
+                let expected = full.crop_imm(roi.x, roi.y, roi.w, roi.h);
+                let actual = resize_oriented_viewport(&source, rotation, roi, (roi.w, roi.h));
+                assert_eq!(actual.to_rgba8(), expected.to_rgba8(), "{rotation:?}");
+                let resized = resize_oriented_viewport(&source, rotation, roi, (12, 16));
+                assert_eq!((resized.width(), resized.height()), (12, 16));
+            }
+        }
+    }
+
+    #[test]
     fn pan_crops_source_and_applies_color_policy() {
         let source = DynamicImage::ImageRgb8(image::RgbImage::from_fn(100, 100, |x, _| {
             if x < 50 {
@@ -468,12 +520,14 @@ mod tests {
             }
         }));
         let prep = PreparedImage {
+            rotation: Default::default(),
             source: Arc::new(source),
             composited: None,
             cols: 10,
             rows: 10,
         };
         let config = ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::Auto,
             width: 0,
             background: Background::Black,

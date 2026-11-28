@@ -33,6 +33,7 @@ const EXTRA_ACTIONS: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ToggleTextOverlay],
         "Toggle reconstructed-text overlay",
@@ -284,7 +285,9 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
         }
         if let Some(h) = cycle_image_config(action, &mut self.image_config) {
             // Fit change invalidates the rendered grid; reset pan.
-            if matches!(action, Action::CycleFitMode) {
+            if action.is_rotation() {
+                self.pan = ZoomPanState::new();
+            } else if matches!(action, Action::CycleFitMode) {
                 self.pan.reset_pan();
             }
             return h;
@@ -338,10 +341,16 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
             ),
             (self.image_config.fit.label().to_owned(), theme.label),
         ];
+        if self.image_config.rotation.degrees() != 0 {
+            out.push((
+                format!("{}°", self.image_config.rotation.degrees()),
+                theme.label,
+            ));
+        }
         if !self.pan.zoom.is_one() {
             out.push((self.pan.zoom.label(), theme.label));
         }
-        if self.text_overlay {
+        if self.text_overlay && self.image_config.rotation.degrees() == 0 {
             out.push(("text".to_string(), theme.label));
         }
         out
@@ -388,6 +397,7 @@ mod tests {
             }
         }
         let cfg = ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::Auto,
             width: 0,
             background: Background::Auto,
@@ -418,6 +428,16 @@ mod tests {
                 .iter()
                 .any(|(_, label)| label.contains("smart margins"))
         );
+        mode.text_overlay = true;
+        mode.handle(Action::RotateClockwise);
+        assert_eq!(mode.image_config.rotation.degrees(), 90);
+        assert!(mode.text_overlay);
+        mode.handle(Action::Next);
+        assert_eq!(mode.current, 1);
+        assert_eq!(mode.image_config.rotation.degrees(), 90);
+        mode.handle(Action::RotateCounterclockwise);
+        assert_eq!(mode.image_config.rotation.degrees(), 0);
+        assert!(mode.text_overlay);
         assert_eq!(FitMode::Contain.next(), FitMode::FitWidth);
         assert_eq!(FitMode::FitWidth.next(), FitMode::FitHeight);
         assert_eq!(FitMode::FitHeight.next(), FitMode::Contain);
@@ -487,6 +507,7 @@ mod tests {
         }
 
         let cfg = ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),

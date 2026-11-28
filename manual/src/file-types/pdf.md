@@ -33,6 +33,12 @@ fit its visible content with a small safety margin. Width fitting allows vertica
 fitting allows horizontal scrolling, and containment shows the entire fitted area. Changing fit
 resets zoom and scrolling.
 
+To rotate a page, press `r` clockwise or `R` counterclockwise. Rotation persists across the
+document. Use `--rotate -90` to start with a counterclockwise turn. Ordinary and smart fit modes use
+the rotated page dimensions. Rotating resets additional zoom and scrolling. The reconstructed-text
+overlay is temporarily hidden while rotation is nonzero and returns at 0° if enabled. The extracted
+text view stays unchanged.
+
 To select the initial fit, use `--fit`, for example:
 
 ```sh

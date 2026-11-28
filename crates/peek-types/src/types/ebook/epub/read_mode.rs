@@ -58,6 +58,7 @@ const EXTRA_ACTIONS: &[HelpEntry] = &[
         "Cycle render mode (cover image)",
     ),
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
 ];
 
 /// Heuristic threshold: chapters that produce at most this many
@@ -138,7 +139,26 @@ impl PagedText for EpubReader {
         // auto-invalidates any cover-rendered chapter on next access.
         // Text-only chapters are unaffected but still re-render (cheap),
         // which keeps the implementation uniform.
-        cycle_image_config(action, &mut self.image_config)
+        let handled = cycle_image_config(action, &mut self.image_config)?;
+        Some(if action.is_rotation() {
+            Handled::YesResetScroll
+        } else {
+            handled
+        })
+    }
+
+    fn status_segments(
+        &self,
+        theme: &peek_theme::PeekTheme,
+    ) -> Vec<(String, syntect::highlighting::Color)> {
+        if self.image_config.rotation.degrees() == 0 {
+            Vec::new()
+        } else {
+            vec![(
+                format!("{}°", self.image_config.rotation.degrees()),
+                theme.label,
+            )]
+        }
     }
 
     fn take_warnings(&mut self) -> Vec<String> {
@@ -458,6 +478,7 @@ mod tests {
 
     fn image_config() -> ImageConfig {
         ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),

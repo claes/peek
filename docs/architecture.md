@@ -554,6 +554,13 @@ Vec<String> lines
 **The order matters:** resize _before_ you composite. Otherwise, the checkerboard doesn't line up
 with the glyph grid at the final resolution.
 
+The shared `Rotation` value flows from command-line options through `ComposeOpts` and `ImageConfig`.
+Image views expose mode-local `r` and `R`, preserving raw/pretty and column-reflow bindings
+elsewhere. `PreparedImage` keeps original pixel storage and the selected rotation. Fitting uses
+oriented geometry, while viewport sampling maps back into the original source. PDF views compose
+rotation into their direct affine transform. Cache keys include rotation, and view handlers reset
+zoom and pan on a turn. No terminal protocol-specific rotation state is required.
+
 PDF smart fit variants detect a content rectangle from a bounded preview before computing the
 logical grid. Native PDF rendering fits that rectangle directly. Glyph rendering crops the source.
 The selected variant stays in viewport cache keys. The paged renderer advertises smart-fit support

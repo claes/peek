@@ -184,6 +184,11 @@ compression and does not depend on the compressed size. The screen retains one e
 releases replaced Kitty uploads. Session render results retain shared bitmap buffers, but do not
 retain protocol objects.
 
+Image rotation retains original source pixels and rotates only resized preparation or viewport
+buffers. Native rotation adds at most one output-sized pixel buffer. Quarter-turns swap logical axes
+before fitting and source-region selection. Source decode limits and cache budgets remain in force.
+PDF rotation uses its direct viewport matrix instead of a rotated whole-page raster.
+
 This output bound does not limit source decoding. Existing file and non-file image guards remain in
 force. Native PDF views render directly into a viewport-sized buffer or a bounded Kitty scroll band,
 without a whole-page bitmap or resize intermediates. Bands use at most two screen heights and 8 MiB

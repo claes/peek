@@ -96,7 +96,9 @@ pub(crate) fn render_shared_image_window_with_grid(
         prep.cols = cols;
         prep.rows = rows;
     }
-    let (src_w, src_h) = (prep.source.width(), prep.source.height());
+    let (src_w, src_h) = prep
+        .rotation
+        .dimensions((prep.source.width(), prep.source.height()));
     if let Some(render) = super::native_render::render_bitmap(
         &prep,
         config,

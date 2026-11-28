@@ -113,6 +113,15 @@ pub struct Args {
     #[arg(long, value_parser = ["contain", "contain-smart", "width", "width-smart", "height", "height-smart"], hide_short_help = true)]
     pub fit: Option<String>,
 
+    /// Rotate image views in degrees: positive clockwise, negative counterclockwise (multiples of 90)
+    #[arg(
+        long,
+        default_value = "0",
+        allow_negative_numbers = true,
+        hide_short_help = true
+    )]
+    pub rotate: peek_foundation::viewer::image_render::Rotation,
+
     /// Disable SVG animation playback; render the static SVG instead
     #[arg(long, hide_short_help = true)]
     pub no_svg_anim: bool,
@@ -271,6 +280,7 @@ impl Args {
             language: self.language.clone(),
             width: self.width,
             margin: self.margin,
+            rotation: self.rotate,
             fit: self
                 .fit
                 .as_deref()
@@ -291,6 +301,29 @@ mod tests {
         assert_eq!(ColorArg::Auto.resolve(true, false), StyleMode::TrueColor);
         assert_eq!(ColorArg::Auto.resolve(false, false), StyleMode::Plain);
         assert_eq!(ColorArg::Auto.resolve(true, true), StyleMode::Plain);
+    }
+
+    #[test]
+    fn rotation_cli_accepts_negative_integers_and_rejects_partial_turns() {
+        use peek_foundation::viewer::image_render::Rotation;
+        assert_eq!(
+            Args::parse_from(["peek"]).compose_opts().rotation,
+            Rotation::Deg0
+        );
+        for (value, expected) in [
+            ("90", Rotation::Deg90),
+            ("-90", Rotation::Deg270),
+            ("-180", Rotation::Deg180),
+            ("450", Rotation::Deg90),
+        ] {
+            assert_eq!(
+                Args::parse_from(["peek", "--rotate", value])
+                    .compose_opts()
+                    .rotation,
+                expected
+            );
+        }
+        assert!(Args::try_parse_from(["peek", "--rotate", "45"]).is_err());
     }
 
     #[test]

@@ -756,6 +756,7 @@ pub(super) mod render_tests {
                     full.pixels().any(|p| p[2] > 200 && p[0] < 40),
                     "annotation must appear"
                 );
+                assert_user_rotations(&page, &DynamicImage::ImageRgba8(full.clone()));
                 // Smart bounds are in displayed coordinates, including page
                 // rotation and CropBox translation. Compare their direct fit
                 // with a crop of the full reference, preserving annotations.
@@ -815,6 +816,7 @@ pub(super) mod render_tests {
                         offset: (-(x as f32), -(y as f32)),
                         page_size: (fw as f32, fh as f32),
                         content_bounds: super::super::viewport::ContentBounds::PAGE,
+                        rotation: Default::default(),
                     };
                     let direct = viewport.render(&page).expect("direct").pixels.into_rgba8();
                     let expected = image::imageops::crop_imm(&full, x, y, w, h).to_image();
@@ -829,6 +831,7 @@ pub(super) mod render_tests {
                     offset: (13.0, 17.0),
                     page_size: (fw as f32, fh as f32),
                     content_bounds: super::super::viewport::ContentBounds::PAGE,
+                    rotation: Default::default(),
                 }
                 .render(&page)
                 .expect("padded")
@@ -848,6 +851,63 @@ pub(super) mod render_tests {
 
     // Sampling normalized coordinates avoids scanning millions of source
     // pixels while still detecting content that shrinks inside its canvas.
+    fn assert_user_rotations(page: &PdfPage<'_>, reference: &DynamicImage) {
+        use super::super::viewport::{ContentBounds, PdfViewport};
+        use crate::viewer::image_render::Rotation;
+        let dimensions = (
+            f64::from(page.width().value),
+            f64::from(page.height().value),
+        );
+        for rotation in [
+            Rotation::Deg0,
+            Rotation::Deg90,
+            Rotation::Deg180,
+            Rotation::Deg270,
+        ] {
+            for bounds in [
+                ContentBounds::PAGE,
+                ContentBounds::detect(reference, dimensions),
+            ] {
+                let expected = crate::types::image::pipeline::render::rotate_pixels(
+                    bounds.crop(reference),
+                    rotation,
+                )
+                .into_rgba8();
+                let (w, h) = expected.dimensions();
+                let mut viewport = PdfViewport::fit_content(
+                    rotation.dimensions(dimensions),
+                    bounds.rotated(rotation),
+                    0,
+                    crate::viewer::image_render::zoom::ZoomedView {
+                        base_cols: w,
+                        base_rows: h,
+                        term_cols: w,
+                        term_rows: h,
+                        zoom: 1.0,
+                    },
+                    (0, 0),
+                    (w, h),
+                )
+                .expect("rotated viewport");
+                viewport.rotation = rotation;
+                let actual = viewport
+                    .render(page)
+                    .expect("rotated render")
+                    .pixels
+                    .into_rgba8();
+                let wrong = actual
+                    .pixels()
+                    .zip(expected.pixels())
+                    .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 16))
+                    .count();
+                assert!(
+                    wrong < (w as usize * h as usize / 100) + 16,
+                    "rotation={rotation:?}, bounds={bounds:?}, different pixels={wrong}"
+                );
+            }
+        }
+    }
+
     fn content_extent(image: &DynamicImage) -> (u32, [u32; 4]) {
         let mut count = 0;
         let mut bounds = [128, 128, 0, 0];

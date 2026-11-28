@@ -106,6 +106,7 @@ impl PdfPageRenderer {
             offset: (0.0, 0.0),
             page_size: (size.0 as f32, size.1 as f32),
             content_bounds: ContentBounds::PAGE,
+            rotation: Default::default(),
         };
         let bounds = self
             .doc
@@ -147,13 +148,14 @@ impl PdfPageRenderer {
         let (cols, rows) = view.viewport();
         let (cw, ch) = args.graphics.cell_pixels(args.term.cell_h_over_w);
         let mut request = PdfViewport::fit_content(
-            self.page_dimensions(idx)?,
-            self.content_bounds(idx, config)?,
+            config.rotation.dimensions(self.page_dimensions(idx)?),
+            self.content_bounds(idx, config)?.rotated(config.rotation),
             config.margin,
             view,
             (args.scroll_x, args.scroll_y),
             bounded_pixels(cols, rows, cw, ch),
         )?;
+        request.rotation = config.rotation;
         if let Some(band_rows) = band_rows {
             anyhow::ensure!(
                 request.size.1.is_multiple_of(rows),
@@ -228,7 +230,8 @@ impl PdfPageRenderer {
         args: RenderArgs,
     ) -> Result<PagedRender> {
         let img = self.fitted_bitmap(idx, width, config)?;
-        let sampled_margin = (f64::from(config.margin) * f64::from(img.width())
+        let sampled_margin = (f64::from(config.margin)
+            * f64::from(config.rotation.dimensions((img.width(), img.height())).0)
             / f64::from(PDF_SOURCE_WIDTH_PX))
         .round() as u32;
         Ok(render_shared_image_window_with_grid(
@@ -279,6 +282,10 @@ impl PageRenderer for PdfPageRenderer {
         args: RenderArgs,
         warnings: &mut Vec<String>,
     ) -> Result<PagedRender> {
+        let args = RenderArgs {
+            text_overlay: args.text_overlay && config.rotation.degrees() == 0,
+            ..args
+        };
         let native = args.term.cols > 0
             && args.term.rows > 0
             && !args.text_overlay
@@ -288,8 +295,13 @@ impl PageRenderer for PdfPageRenderer {
                 .is_native();
         let layout = if native {
             self.page_dimensions(idx).and_then(|dimensions| {
-                self.content_bounds(idx, config)
-                    .map(|bounds| native_layout(bounds.dimensions(dimensions), config, args))
+                self.content_bounds(idx, config).map(|bounds| {
+                    native_layout(
+                        config.rotation.dimensions(bounds.dimensions(dimensions)),
+                        config,
+                        args,
+                    )
+                })
             })
         } else {
             Ok((PDF_SOURCE_WIDTH_PX, (0, 0)))
@@ -343,9 +355,10 @@ impl PageRenderer for PdfPageRenderer {
                 ));
             }
         };
-        let config = if config.fit.is_smart() {
+        let config = if config.fit.is_smart() || config.rotation.degrees() != 0 {
             ImageConfig {
-                margin: (f64::from(config.margin) * f64::from(img.width())
+                margin: (f64::from(config.margin)
+                    * f64::from(config.rotation.dimensions((img.width(), img.height())).0)
                     / f64::from(PDF_SOURCE_WIDTH_PX))
                 .round() as u32,
                 ..config
@@ -427,6 +440,7 @@ fn cached_bitmap<K: PartialEq>(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ViewportKey {
+    rotation: crate::viewer::image_render::Rotation,
     page: usize,
     source_rows: u16,
     cols: u32,
@@ -446,6 +460,7 @@ struct ViewportKey {
 impl ViewportKey {
     fn new(page: usize, config: ImageConfig, args: RenderArgs) -> Self {
         Self {
+            rotation: config.rotation,
             page,
             source_rows: 0,
             cols: args.term.cols,
@@ -518,6 +533,7 @@ mod tests {
 
     fn config() -> ImageConfig {
         ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),
@@ -637,6 +653,41 @@ mod tests {
                 .iter()
                 .any(|pixel| pixel[..3] == [255, 255, 255]),
             "paper must remain white inside padding"
+        );
+        let with_overlay = RenderArgs {
+            text_overlay: true,
+            ..a
+        };
+        let turned = renderer
+            .render_page(
+                1,
+                ImageConfig {
+                    rotation: crate::viewer::image_render::Rotation::Deg90,
+                    mode: ImageMode::Kitty,
+                    ..smart
+                },
+                with_overlay,
+                &mut warnings,
+            )
+            .expect("rotated overlay preference");
+        assert!(
+            turned.bitmap.is_some(),
+            "rotation temporarily uses the actual PDF image"
+        );
+        let upright = renderer
+            .render_page(
+                1,
+                ImageConfig {
+                    mode: ImageMode::Kitty,
+                    ..smart
+                },
+                with_overlay,
+                &mut warnings,
+            )
+            .expect("upright overlay restored");
+        assert!(
+            upright.bitmap.is_none(),
+            "upright views restore the enabled text overlay"
         );
         // Glyph rendering and the positioned text overlay use the same crop.
         for overlay in [false, true] {
@@ -937,12 +988,13 @@ mod tests {
         }
     }
 
-    fn assert_band_scrolling(doc: Doc) {
+    fn assert_band_scrolling(doc: Doc, rotation: crate::viewer::image_render::Rotation) {
         use image::GenericImageView;
         let renderer = PdfPageRenderer::new(doc);
         let mut c = config();
         c.mode = ImageMode::Kitty;
-        let mut a = args(2.0, false);
+        c.rotation = rotation;
+        let mut a = args(4.0, false);
         a.style_mode = StyleMode::TrueColor;
         a.term = TermSize {
             cols: 40,
@@ -973,7 +1025,11 @@ mod tests {
                 );
             }
             assert!(u32::from(b.row_offset) + u32::from(b.rows) <= u32::from(b.source_rows));
-            let (_, grid) = native_layout(renderer.doc.page_dimensions(0).expect("size"), c, a);
+            let (_, grid) = native_layout(
+                rotation.dimensions(renderer.doc.page_dimensions(0).expect("size")),
+                c,
+                a,
+            );
             let direct = renderer
                 .direct_viewport(0, grid, c, a, None)
                 .expect("direct reference")
@@ -1005,7 +1061,11 @@ mod tests {
                 .bitmap
                 .expect("pixels");
             assert!(first.same_image(&moved));
-            let (_, grid) = native_layout(renderer.doc.page_dimensions(0).expect("size"), c, a);
+            let (_, grid) = native_layout(
+                rotation.dimensions(renderer.doc.page_dimensions(0).expect("size")),
+                c,
+                a,
+            );
             let direct = renderer
                 .direct_viewport(0, grid, c, a, None)
                 .expect("margin reference")
@@ -1104,7 +1164,14 @@ mod tests {
         let scale_fixture = package::render_tests::assert_source_scale();
         package::render_tests::assert_direct_regions();
         package::render_tests::assert_opacity_contract();
-        assert_band_scrolling(scale_fixture.clone());
+        for rotation in [
+            crate::viewer::image_render::Rotation::Deg0,
+            crate::viewer::image_render::Rotation::Deg90,
+            crate::viewer::image_render::Rotation::Deg180,
+            crate::viewer::image_render::Rotation::Deg270,
+        ] {
+            assert_band_scrolling(scale_fixture.clone(), rotation);
+        }
         assert_backgrounds_and_colors(scale_fixture.clone());
         assert_viewport_content_scale(scale_fixture);
 

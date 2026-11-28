@@ -42,6 +42,7 @@ const FRAME_CACHE: usize = 64;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct CacheKey {
+    rotation: crate::viewer::image_render::Rotation,
     frame_idx: u32,
     cols: u32,
     rows: u32,
@@ -75,6 +76,7 @@ const SVG_ANIM_ACTIONS: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ScrollLeft, Action::ScrollRight],
         "Scroll left / right (FitHeight)",
@@ -103,15 +105,20 @@ impl SvgAnimationMode {
         // Probe with a dry-run prepare to learn (cols, rows) for the
         // cache key — they depend on term + fit + margin + svg dims.
         // Cheap: a few arithmetic ops, no rasterization.
-        let (probe_cols, probe_rows) = render::compute_grid(
+        let (probe_w, probe_h) = self.view.config.rotation.dimensions((
             self.model.width_px + self.view.config.margin * 2,
             self.model.height_px + self.view.config.margin * 2,
+        ));
+        let (probe_cols, probe_rows) = render::compute_grid(
+            probe_w,
+            probe_h,
             term,
             self.view.config.width,
             self.view.config.fit,
         );
         let zoom_bucket = integer_bucket(self.view.zoom().factor());
         let key = CacheKey {
+            rotation: self.view.config.rotation,
             frame_idx: self.anim.current as u32,
             cols: probe_cols,
             rows: probe_rows,

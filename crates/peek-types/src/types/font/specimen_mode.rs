@@ -30,6 +30,7 @@ use crate::viewer::ui::{Action, HelpEntry};
 /// / margin invalidate) matches the static image view.
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct CacheKey {
+    rotation: crate::viewer::image_render::Rotation,
     term_cols: u32,
     term_rows: u32,
     cell_aspect: u64,
@@ -43,6 +44,7 @@ struct CacheKey {
 impl CacheKey {
     fn build(config: &ImageConfig, term: TermSize) -> Self {
         Self {
+            rotation: config.rotation,
             term_cols: term.cols,
             term_rows: term.rows,
             cell_aspect: term.cell_h_over_w.to_bits(),
@@ -70,6 +72,7 @@ const SPECIMEN_ACTIONS: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ScrollLeft, Action::ScrollRight],
         "Scroll left / right (FitHeight)",
@@ -83,6 +86,7 @@ const SPECIMEN_ACTIONS_WITH_FACE_CYCLE: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ScrollLeft, Action::ScrollRight],
         "Scroll left / right (FitHeight)",

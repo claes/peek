@@ -65,6 +65,11 @@ pub trait PagedText {
         None
     }
 
+    /// Reader-specific status, such as the rotation of an EPUB cover image.
+    fn status_segments(&self, _theme: &PeekTheme) -> Vec<(String, Color)> {
+        Vec::new()
+    }
+
     /// Drain warnings accumulated during rendering. Default: none.
     fn take_warnings(&mut self) -> Vec<String> {
         Vec::new()
@@ -219,6 +224,7 @@ impl<R: PagedText> Mode for PagedTextReadMode<R> {
             ),
             theme.muted,
         )];
+        segs.extend(self.inner.status_segments(theme));
         if let Some(search) = &self.search {
             segs.push(search.status_segment(theme));
         }

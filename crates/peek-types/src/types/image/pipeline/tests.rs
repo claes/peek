@@ -33,6 +33,7 @@ fn fixture(rel: &str) -> InputSource {
 
 fn config(mode: ImageMode, style_mode: StyleMode, bg: Background) -> ImageConfig {
     ImageConfig {
+        rotation: Default::default(),
         mode,
         width: 0,
         background: bg,
@@ -167,6 +168,7 @@ fn calendar_svg_contour_plain() {
 
 fn fit_config(mode: ImageMode, fit: FitMode) -> ImageConfig {
     ImageConfig {
+        rotation: Default::default(),
         mode,
         width: 0,
         background: Background::Auto,

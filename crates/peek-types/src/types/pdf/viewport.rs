@@ -75,6 +75,17 @@ impl ContentBounds {
         }
     }
 
+    pub fn rotated(self, rotation: crate::viewer::image_render::Rotation) -> Self {
+        let (left, top, right, bottom) =
+            rotation.bounds((self.left, self.top, self.right, self.bottom));
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
     pub fn crop(self, image: &DynamicImage) -> DynamicImage {
         let w = image.width();
         let h = image.height();
@@ -99,6 +110,7 @@ pub(super) struct PdfViewport {
     pub page_size: (f32, f32),
     /// Restrict visible paper so custom padding stays outside the content.
     pub content_bounds: ContentBounds,
+    pub rotation: crate::viewer::image_render::Rotation,
 }
 
 impl PdfViewport {
@@ -140,6 +152,7 @@ impl PdfViewport {
             ),
             page_size: (page_size.0 as f32, page_size.1 as f32),
             content_bounds: ContentBounds::PAGE,
+            rotation: Default::default(),
         };
         viewport.validate()?;
         Ok(viewport)
@@ -191,6 +204,21 @@ impl PdfViewport {
         Ok(())
     }
 
+    /// Pdfium already applies intrinsic page rotation. Compose the user turn
+    /// in displayed page coordinates; clipping stays in destination coordinates.
+    fn matrix(self) -> PdfMatrix {
+        use crate::viewer::image_render::Rotation;
+        let (sx, sy) = self.scale;
+        let (x, y) = self.offset;
+        let (w, h) = self.page_size;
+        match self.rotation {
+            Rotation::Deg0 => PdfMatrix::new(sx, 0.0, 0.0, sy, x, y),
+            Rotation::Deg90 => PdfMatrix::new(0.0, sy, -sx, 0.0, x + w, y),
+            Rotation::Deg180 => PdfMatrix::new(-sx, 0.0, 0.0, -sy, x + w, y + h),
+            Rotation::Deg270 => PdfMatrix::new(0.0, -sy, sx, 0.0, x, y + h),
+        }
+    }
+
     fn paper_bounds(self) -> (u32, u32, u32, u32) {
         // Pixel centers decide paper coverage at fractional page edges.
         let edge = |v: f32, max: u32| (v - 0.5).ceil().clamp(0.0, max as f32) as u32;
@@ -238,14 +266,7 @@ impl PdfViewport {
                 .render_annotations(true)
                 .set_reverse_byte_order(true)
                 .clip(left as i32, top as i32, right as i32, bottom as i32)
-                .reset_matrix(PdfMatrix::new(
-                    self.scale.0,
-                    0.0,
-                    0.0,
-                    self.scale.1,
-                    self.offset.0,
-                    self.offset.1,
-                ))?;
+                .reset_matrix(self.matrix())?;
             page.render_into_bitmap_with_config(&mut bitmap, &config)
                 .context("Pdfium viewport render failed")?;
         }
