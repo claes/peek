@@ -178,7 +178,9 @@ other formats use a borrowed view instead. The resizing step can allocate additi
 buffers. Opaque RGBA finishing reuses the resized buffer. PDF rasters whose white paper covers the
 entire output carry an opacity guarantee, so finishing also skips the alpha scan. That decision uses
 existing paper bounds without another image allocation or pixel pass. Shared-buffer packaging and
-the encoder can allocate additional protocol buffers. The screen retains one encoded image and
+the encoder can allocate additional protocol buffers. Compressed Kitty uploads also allocate
+compressor state and a temporary compressed payload. The decoded pixel limit is enforced before
+compression and does not depend on the compressed size. The screen retains one encoded image and
 releases replaced Kitty uploads. Session render results retain shared bitmap buffers, but do not
 retain protocol objects.
 
@@ -191,6 +193,10 @@ images. The whole-page fallback uses 512-, 1024-, 2048-, or 4096-pixel source bu
 viewport density and zoom. PDF source rasters have a 32-million-pixel limit before allocation.
 Portrait pages can exceed 4096 pixels in height within that area limit. Glyph and print paths retain
 the 4096-pixel target width. Zoom never allocates a full enlarged page.
+
+Smart PDF fitting uses a temporary preview of at most 1024 by 1024 pixels, then retains only its
+normalized content rectangle. The rectangle cache has a 4 KiB budget and at most 64 entries. Cropped
+glyph and fallback rasters share the existing source cache with whole-page rasters.
 
 Each open PDF retains at most 128 MiB of source pixel buffers and 32 MiB of prepared native viewport
 buffers. Successful direct viewport rendering does not populate the source cache. Each cache also

@@ -31,7 +31,7 @@ pub fn compose(
             // width at correct aspect ratio; vertical scroll covers the
             // overflow. The user can cycle back to Contain via `f`.
             let mut cfg = image_config(args);
-            cfg.fit = FitMode::FitWidth;
+            cfg.fit = args.fit.unwrap_or(FitMode::FitWidth);
             modes.push(Box::new(PagedImageMode::new(
                 PdfPageRenderer::new(doc.clone()),
                 cfg,

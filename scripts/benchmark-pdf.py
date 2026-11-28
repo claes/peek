@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Measure PDF page delivery to an emulated Kitty terminal on Unix.
 
-The reader drains protocol bytes but does not decode or display images.
+The reader drains protocol bytes and can decode uploads, but does not display images.
 Run binaries sequentially without competing build workloads. Results are
 JSON, including individual timings and medians after navigation warm-up.
 """
 
 import argparse
+import base64
+import hashlib
+import re
+import zlib
 import fcntl
 import json
 import os
@@ -31,6 +35,8 @@ def main():
     parser.add_argument("--navigation-only", action="store_true", help="Skip pan and zoom samples")
     parser.add_argument("--scroll-steps", type=int, default=3, help="Vertical arrow steps; stay within the page's scroll bounds")
     parser.add_argument("--scroll-zoom", type=int, choices=range(2, 10), help="Zoom preset before measuring scroll steps")
+    parser.add_argument("--kitty-compression", action="store_true", help="Emulate support for compressed Kitty transmissions")
+    parser.add_argument("--decode-images", action="store_true", help="Include Base64 decoding, decompression, and pixel checksums in frame timings")
     args = parser.parse_args()
     if args.samples < 1 or args.timeout <= 0 or args.scroll_steps < 0:
         parser.error("samples and timeout must be positive; scroll-steps cannot be negative")
@@ -61,11 +67,42 @@ def main():
         )
         buffer = bytearray()
         capabilities_sent = False
+        decoded_images = []
+
+        def decode_frame(data):
+            metadata = None
+            payload = []
+            for match in re.finditer(rb"\x1b_G([^;\x1b]*);([^\x1b]*)\x1b\\", data):
+                header, chunk = match.groups()
+                fields = dict(part.split(b"=", 1) for part in header.split(b",") if b"=" in part)
+                if fields.get(b"a") == b"T":
+                    metadata, payload = fields, [chunk]
+                elif metadata is not None and b"m" in fields:
+                    payload.append(chunk)
+                else:
+                    continue
+                if fields.get(b"m") != b"0":
+                    continue
+                started = time.monotonic()
+                pixels = base64.b64decode(b"".join(payload), validate=True)
+                compressed = metadata.get(b"o") == b"z"
+                if compressed:
+                    pixels = zlib.decompress(pixels)
+                width, height = int(metadata[b"s"]), int(metadata[b"v"])
+                assert metadata[b"f"] == b"32" and len(pixels) == width * height * 4
+                decoded_images.append({
+                    "width": width, "height": height, "compressed": compressed,
+                    "sha256": hashlib.sha256(pixels).hexdigest(),
+                    "decode_ms": round((time.monotonic() - started) * 1000, 3),
+                })
+                metadata = None
 
         def read_frame():
             nonlocal capabilities_sent
             received = 0
+            frame_data = bytearray() if args.decode_images else None
             synchronized = False
+            compression_probed = False
             placed = False
             deadline = time.monotonic() + args.timeout
             while time.monotonic() < deadline:
@@ -76,18 +113,27 @@ def main():
                     continue
                 chunk = os.read(master, 262144)
                 received += len(chunk)
+                if frame_data is not None:
+                    frame_data.extend(chunk)
                 buffer.extend(chunk)
+                compression_probed = compression_probed or b"i=32" in buffer
                 while b"\x1b[6n" in buffer:
                     os.write(master, b"\x1b[1;1R")
                     buffer[:] = buffer.replace(b"\x1b[6n", b"", 1)
                 if not capabilities_sent and b"\x1b[5n" in buffer:
-                    os.write(master, b"\x1b_Gi=31;OK\x1b\\\x1b[?1;2;4c\x1b[6;20;10t\x1b[0n")
+                    compression = b"\x1b_Gi=32;OK\x1b\\" if args.kitty_compression and compression_probed else b""
+                    os.write(master, b"\x1b_Gi=31;OK\x1b\\" + compression + b"\x1b[?1;2;4c\x1b[6;20;10t\x1b[0n")
                     capabilities_sent = True
                 synchronized = synchronized or b"\x1b[?2026h" in buffer
                 placed = placed or b"a=p,U=1" in buffer
                 if placed and (not synchronized or b"\x1b[?2026l" in buffer):
                     while select.select([master], [], [], 0.01)[0]:
-                        received += len(os.read(master, 262144))
+                        chunk = os.read(master, 262144)
+                        received += len(chunk)
+                        if frame_data is not None:
+                            frame_data.extend(chunk)
+                    if frame_data is not None:
+                        decode_frame(frame_data)
                     buffer.clear()
                     return received
                 # Rescanning a complete image payload would distort write timings.
@@ -138,6 +184,8 @@ def main():
             print(json.dumps({
                 "binary": args.binary,
                 "pdf": args.pdf,
+                "kitty_compression": args.kitty_compression,
+                "decoded_images": decoded_images,
                 "startup_ms": startup,
                 "peak_rss_kib": peak_rss_kib,
                 "new_page_ms": new,

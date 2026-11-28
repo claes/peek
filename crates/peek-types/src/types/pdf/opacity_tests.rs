@@ -50,6 +50,7 @@ pub(super) fn assert_rendering(pdfium: &Pdfium) {
                         scale: (1.0, 1.0),
                         offset,
                         page_size: (100.0, 100.0),
+                        content_bounds: super::viewport::ContentBounds::PAGE,
                     }
                     .render(&page)
                     .expect("render");

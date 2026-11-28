@@ -13,7 +13,7 @@ use super::band::Band;
 use super::cache::ByteCache;
 use super::package::Doc;
 use super::text_overlay::{self, PageWords};
-use super::viewport::{PdfViewport, REFERENCE_WIDTH, reference_size};
+use super::viewport::{ContentBounds, PdfViewport, REFERENCE_WIDTH, reference_size};
 use crate::types::image::native_render::{bounded_pixels, finish_bitmap};
 use crate::types::image::paged_render::{
     render_shared_image_window, render_shared_image_window_mapped,
@@ -33,7 +33,8 @@ pub(crate) struct PdfPageRenderer {
     doc: Doc,
     dimensions: RefCell<ByteCache<usize, (f64, f64)>>,
     /// Recent source rasters, bounded by pixel bytes rather than page count.
-    cached: RefCell<ByteCache<usize, CachedPage>>,
+    cached: RefCell<ByteCache<(usize, bool), CachedPage>>,
+    content_bounds: RefCell<ByteCache<usize, ContentBounds>>,
     viewports: RefCell<ByteCache<ViewportKey, PagedRender>>,
     /// Single-slot positioned-words cache for the current text overlay page. Extraction walks every char's bounds via
     /// FFI — too costly per redraw, cheap once per page.
@@ -55,6 +56,7 @@ impl PdfPageRenderer {
             doc,
             dimensions: RefCell::new(ByteCache::new(1024)),
             cached: RefCell::new(ByteCache::new(SOURCE_CACHE_BYTES)),
+            content_bounds: RefCell::new(ByteCache::new(4096)),
             viewports: RefCell::new(ByteCache::new(VIEWPORT_CACHE_BYTES)),
             cached_words: RefCell::new(None),
             has_text: OnceCell::new(),
@@ -74,8 +76,61 @@ impl PdfPageRenderer {
 
     /// Reuse sufficient source detail, upgrading only when needed.
     fn page_bitmap(&self, idx: usize, width: u32) -> Result<Arc<DynamicImage>> {
-        cached_bitmap(&self.cached, idx, width, || {
+        cached_bitmap(&self.cached, (idx, false), width, || {
             self.doc.render_page(idx, width)
+        })
+    }
+
+    fn content_bounds(&self, idx: usize, config: ImageConfig) -> Result<ContentBounds> {
+        if !config.fit.is_smart() {
+            return Ok(ContentBounds::PAGE);
+        }
+        if let Some(bounds) = self.content_bounds.borrow_mut().get(&idx) {
+            return Ok(bounds);
+        }
+        let _timing = crate::viewer::profile::PdfTimer::start("content_bounds");
+        let dimensions = self.page_dimensions(idx)?;
+        // At most about one megapixel, including tall pages. The preview is
+        // discarded immediately; only four coordinates survive in the cache.
+        let ratio = dimensions.0 / dimensions.1;
+        let size = (
+            (1024.0 * ratio.min(1.0)).floor().max(1.0) as u32,
+            (1024.0 / ratio.max(1.0)).floor().max(1.0) as u32,
+        );
+        let preview = PdfViewport {
+            size,
+            scale: (
+                (f64::from(size.0) / dimensions.0) as f32,
+                (f64::from(size.1) / dimensions.1) as f32,
+            ),
+            offset: (0.0, 0.0),
+            page_size: (size.0 as f32, size.1 as f32),
+            content_bounds: ContentBounds::PAGE,
+        };
+        let bounds = self
+            .doc
+            .render_viewport(idx, preview)
+            .map(|preview| ContentBounds::detect(&preview.pixels, dimensions))
+            .unwrap_or(ContentBounds::PAGE);
+        self.content_bounds
+            .borrow_mut()
+            .insert(idx, bounds, std::mem::size_of_val(&bounds));
+        Ok(bounds)
+    }
+
+    fn fitted_bitmap(
+        &self,
+        idx: usize,
+        width: u32,
+        config: ImageConfig,
+    ) -> Result<Arc<DynamicImage>> {
+        let bounds = self.content_bounds(idx, config)?;
+        if bounds == ContentBounds::PAGE {
+            return self.page_bitmap(idx, width);
+        }
+        cached_bitmap(&self.cached, (idx, true), width, || {
+            self.page_bitmap(idx, width)
+                .map(|image| bounds.crop(&image))
         })
     }
 
@@ -91,8 +146,9 @@ impl PdfPageRenderer {
         let view = native_view(grid, args);
         let (cols, rows) = view.viewport();
         let (cw, ch) = args.graphics.cell_pixels(args.term.cell_h_over_w);
-        let mut request = PdfViewport::new(
+        let mut request = PdfViewport::fit_content(
             self.page_dimensions(idx)?,
+            self.content_bounds(idx, config)?,
             config.margin,
             view,
             (args.scroll_x, args.scroll_y),
@@ -171,7 +227,7 @@ impl PdfPageRenderer {
         config: ImageConfig,
         args: RenderArgs,
     ) -> Result<PagedRender> {
-        let img = self.page_bitmap(idx, width)?;
+        let img = self.fitted_bitmap(idx, width, config)?;
         let sampled_margin = (f64::from(config.margin) * f64::from(img.width())
             / f64::from(PDF_SOURCE_WIDTH_PX))
         .round() as u32;
@@ -206,6 +262,10 @@ impl PageRenderer for PdfPageRenderer {
         self.doc.page_count()
     }
 
+    fn supports_smart_fit(&self) -> bool {
+        true
+    }
+
     fn supports_text_overlay(&self) -> bool {
         *self
             .has_text
@@ -227,8 +287,10 @@ impl PageRenderer for PdfPageRenderer {
                 .resolve(config.mode, args.style_mode)
                 .is_native();
         let layout = if native {
-            self.page_dimensions(idx)
-                .map(|dimensions| native_layout(dimensions, config, args))
+            self.page_dimensions(idx).and_then(|dimensions| {
+                self.content_bounds(idx, config)
+                    .map(|bounds| native_layout(bounds.dimensions(dimensions), config, args))
+            })
         } else {
             Ok((PDF_SOURCE_WIDTH_PX, (0, 0)))
         };
@@ -271,7 +333,7 @@ impl PageRenderer for PdfPageRenderer {
             }
             return Ok(render);
         }
-        let img = match self.page_bitmap(idx, width) {
+        let img = match self.fitted_bitmap(idx, width, config) {
             Ok(img) => img,
             Err(e) => {
                 warnings.push(format!("page {}: render failed: {e:#}", idx + 1));
@@ -281,13 +343,28 @@ impl PageRenderer for PdfPageRenderer {
                 ));
             }
         };
+        let config = if config.fit.is_smart() {
+            ImageConfig {
+                margin: (f64::from(config.margin) * f64::from(img.width())
+                    / f64::from(PDF_SOURCE_WIDTH_PX))
+                .round() as u32,
+                ..config
+            }
+        } else {
+            config
+        };
         if !args.text_overlay {
             return Ok(render_shared_image_window(img, config, args));
         }
         let (mut render, map) = render_shared_image_window_mapped(img, config, args);
         match self.page_words(idx) {
             Ok(words) => {
-                let cells = text_overlay::layout(&words, &map, config.margin);
+                let bounds = self.content_bounds(idx, config)?;
+                let cells = if bounds == ContentBounds::PAGE {
+                    text_overlay::layout(&words, &map, config.margin)
+                } else {
+                    text_overlay::layout_fitted(&words, &map, config.margin, bounds)
+                };
                 for (row, line) in render.lines.iter_mut().enumerate() {
                     if let Some(row_cells) = cells.get(&(row as u32)) {
                         *line = text_overlay::splice(line, row_cells);
@@ -325,9 +402,9 @@ fn with_fallback<T>(
     })
 }
 
-fn cached_bitmap(
-    cache: &RefCell<ByteCache<usize, CachedPage>>,
-    idx: usize,
+fn cached_bitmap<K: PartialEq>(
+    cache: &RefCell<ByteCache<K, CachedPage>>,
+    idx: K,
     width: u32,
     render: impl FnOnce() -> Result<DynamicImage>,
 ) -> Result<Arc<DynamicImage>> {
@@ -465,6 +542,110 @@ mod tests {
             style_mode: StyleMode::Plain,
             text_overlay,
         }
+    }
+
+    fn assert_smart_fits() {
+        let Some(doc) = fixture_doc() else {
+            return;
+        };
+        let renderer = PdfPageRenderer::new(doc);
+        let ordinary = config();
+        let smart = ImageConfig {
+            fit: FitMode::FitWidthSmart,
+            ..ordinary
+        };
+        assert_eq!(
+            renderer.content_bounds(1, ordinary).expect("ordinary"),
+            ContentBounds::PAGE
+        );
+        assert!(renderer.content_bounds.borrow_mut().get(&1).is_none());
+        let bounds = renderer.content_bounds(1, smart).expect("bounds");
+        assert!(bounds.left > 0.05 && bounds.right < 0.95, "{bounds:?}");
+        assert_eq!(renderer.content_bounds.borrow_mut().get(&1), Some(bounds));
+        let source = renderer.fitted_bitmap(1, 512, ordinary).expect("source");
+        let crop = renderer.fitted_bitmap(1, 512, smart).expect("crop");
+        assert!(crop.width() < source.width());
+        assert!(crop.height() <= source.height());
+        assert!(Arc::ptr_eq(
+            &crop,
+            &renderer.fitted_bitmap(1, 512, smart).expect("cached crop")
+        ));
+        let mut a = args(1.0, false);
+        a.style_mode = StyleMode::TrueColor;
+        a.graphics = crate::viewer::image_render::GraphicsCapabilities {
+            kitty: true,
+            cell_width: 8,
+            cell_height: 16,
+            ..Default::default()
+        };
+        let mut warnings = Vec::new();
+        for fit in [
+            FitMode::ContainSmart,
+            FitMode::FitWidthSmart,
+            FitMode::FitHeightSmart,
+        ] {
+            let c = ImageConfig {
+                fit,
+                mode: ImageMode::Kitty,
+                ..smart
+            };
+            let render = renderer
+                .render_page(1, c, a, &mut warnings)
+                .expect("smart native view");
+            assert!(render.bitmap.is_some());
+            if fit == FitMode::ContainSmart {
+                assert!(
+                    render.effective_cols <= a.term.cols && render.effective_rows <= a.term.rows
+                );
+            }
+            let cached = renderer
+                .render_page(1, c, a, &mut warnings)
+                .expect("cached view");
+            assert!(
+                render
+                    .bitmap
+                    .unwrap()
+                    .same_content(cached.bitmap.as_ref().unwrap())
+            );
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let padded = renderer
+            .render_page(
+                1,
+                ImageConfig {
+                    fit: FitMode::FitWidthSmart,
+                    mode: ImageMode::Kitty,
+                    margin: 100,
+                    background: Background::Black,
+                    ..smart
+                },
+                a,
+                &mut warnings,
+            )
+            .expect("smart margins with background");
+        let bitmap = padded.bitmap.expect("padded native image");
+        assert_eq!(
+            &bitmap.rgba[..4],
+            &[0, 0, 0, 255],
+            "custom padding must stay outside paper"
+        );
+        assert!(
+            bitmap
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[..3] == [255, 255, 255]),
+            "paper must remain white inside padding"
+        );
+        // Glyph rendering and the positioned text overlay use the same crop.
+        for overlay in [false, true] {
+            let render = renderer
+                .render_page(1, smart, args(1.0, overlay), &mut warnings)
+                .expect("glyph view");
+            assert!(!render.lines.is_empty());
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
@@ -750,7 +931,7 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         for page in 0..2 {
             assert!(
-                renderer.cached.borrow_mut().get(&page).is_none(),
+                renderer.cached.borrow_mut().get(&(page, false)).is_none(),
                 "direct views must not retain source rasters"
             );
         }
@@ -919,6 +1100,7 @@ mod tests {
     #[test]
     fn text_overlay_end_to_end() {
         let Some(doc) = fixture_doc() else { return };
+        assert_smart_fits();
         let scale_fixture = package::render_tests::assert_source_scale();
         package::render_tests::assert_direct_regions();
         package::render_tests::assert_opacity_contract();

@@ -54,6 +54,7 @@ pub struct ComposeOpts {
     pub language: Option<String>,
     pub width: u32,
     pub margin: u32,
+    pub fit: Option<image_render::FitMode>,
     pub image_mode: String,
     pub background: String,
     pub edge_density: f32,
@@ -127,7 +128,7 @@ pub fn image_config(args: &ComposeOpts) -> crate::viewer::image_render::ImageCon
         margin: args.margin,
         style_mode: args.color,
         edge_density: args.edge_density,
-        fit: FitMode::Contain,
+        fit: args.fit.unwrap_or(FitMode::Contain).ordinary(),
     }
 }
 

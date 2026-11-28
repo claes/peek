@@ -27,6 +27,7 @@ pub(super) struct Graphics {
     pub capabilities: GraphicsCapabilities,
     pub encoded: Option<Encoded>,
     retired: Vec<u32>,
+    kitty_compression: bool,
 }
 
 pub(super) struct Encoded {
@@ -91,6 +92,7 @@ impl Graphics {
         let blacklist = std::env::var_os("WEZTERM_EXECUTABLE").is_some()
             || std::env::var_os("KONSOLE_VERSION").is_some();
         let options = QueryStdioOptions {
+            kitty_compression: true,
             timeout: Duration::from_millis(120),
             blacklist_protocols: if blacklist {
                 vec![ProtocolType::Kitty, ProtocolType::Sixel]
@@ -104,7 +106,13 @@ impl Graphics {
             parse_responses(bytes).contains(&Response::Status)
         })
         .unwrap_or_default();
-        self.capabilities = capabilities(&parse_responses(&reply), blacklist);
+        self.apply_capabilities(&parse_responses(&reply), blacklist);
+    }
+
+    fn apply_capabilities(&mut self, responses: &[Response], blacklist: bool) {
+        self.capabilities = capabilities(responses, blacklist);
+        self.kitty_compression =
+            self.capabilities.kitty && responses.contains(&Response::KittyCompression);
     }
 
     pub fn prepare(&mut self, bitmap: Option<&BitmapFrame>) -> Result<()> {
@@ -118,7 +126,8 @@ impl Graphics {
             return Ok(());
         }
         // Encoding errors leave the visible upload and its ownership intact.
-        let next = bitmap.map(encode).transpose()?;
+        let compress = self.capabilities.kitty && self.kitty_compression;
+        let next = bitmap.map(|frame| encode(frame, compress)).transpose()?;
         if let Some(old) = self.encoded.take()
             && let Some(id) = old.kitty_id
         {
@@ -231,7 +240,7 @@ fn validate_slice(frame: &BitmapFrame) -> Result<()> {
     Ok(())
 }
 
-fn encode(frame: &BitmapFrame) -> Result<Encoded> {
+fn encode(frame: &BitmapFrame, kitty_compression: bool) -> Result<Encoded> {
     let _timing = crate::viewer::profile::PdfTimer::start("protocol_encode");
     anyhow::ensure!(
         frame.width > 0 && frame.height > 0 && frame.width <= 4096 && frame.height <= 4096,
@@ -253,7 +262,11 @@ fn encode(frame: &BitmapFrame) -> Result<Encoded> {
             let id = next_kitty_id();
             kitty_id = Some(id);
             NativeProtocol::Kitty(SlicedProtocol::Kitty(Kitty::new(
-                image, size, id, false, false,
+                image,
+                size,
+                id,
+                false,
+                kitty_compression,
             )?))
         }
         ImageMode::Sixel => NativeProtocol::Other(Protocol::Sixel(Sixel::new(image, size, false)?)),
@@ -296,10 +309,11 @@ mod tests {
 
     #[test]
     fn fragmented_and_malformed_query_replies_are_bounded_by_the_transport() {
-        let bytes = b"\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[0n";
+        let bytes = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[6;20;10t\x1b[0n";
         let responses = parse_responses(bytes);
         assert!(responses.contains(&Response::Kitty));
         assert!(responses.contains(&Response::Status));
+        assert!(responses.contains(&Response::KittyCompression));
         let mut parser = Parser::new();
         let mut fragmented = Vec::new();
         for chunk in bytes.chunks(3) {
@@ -309,6 +323,91 @@ mod tests {
         }
         assert_eq!(responses, fragmented);
         assert!(!parse_responses(b"garbage\x1b_Gi=31;ERROR\x1b\\").contains(&Response::Kitty));
+    }
+
+    #[test]
+    fn compression_requires_both_positive_replies_and_no_blacklist() {
+        for (reply, enabled) in [
+            (b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\".as_slice(), true),
+            (b"\x1b_Gi=31;OK\x1b\\".as_slice(), false),
+            (
+                b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;ERROR\x1b\\".as_slice(),
+                false,
+            ),
+            (b"\x1b_Gi=32;OK\x1b\\".as_slice(), false),
+            (b"garbage".as_slice(), false),
+        ] {
+            let responses = parse_responses(reply);
+            let mut graphics = Graphics::default();
+            graphics.apply_capabilities(&responses, false);
+            assert_eq!(graphics.kitty_compression, enabled);
+            graphics.apply_capabilities(&responses, true);
+            assert!(!graphics.kitty_compression);
+        }
+        let query = Parser::query(
+            false,
+            QueryStdioOptions {
+                kitty_compression: true,
+                ..Default::default()
+            },
+        );
+        assert!(query.contains("i=31") && query.contains("i=32") && query.contains("o=z"));
+    }
+
+    #[test]
+    fn negotiated_compression_changes_wire_encoding_and_preserves_slice_reuse() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        for compressed in [false, true] {
+            let mut graphics = Graphics::default();
+            let mut replies = vec![Response::Kitty];
+            if compressed {
+                replies.push(Response::KittyCompression);
+            }
+            graphics.apply_capabilities(&replies, false);
+            let bitmap = BitmapFrame {
+                rgba: Arc::from([255u8; 400]),
+                width: 10,
+                height: 10,
+                cols: 2,
+                rows: 2,
+                source_rows: 4,
+                row_offset: 0,
+                protocol: ImageMode::Kitty,
+            };
+            graphics.prepare(Some(&bitmap)).expect("encode");
+            let id = graphics
+                .encoded
+                .as_ref()
+                .and_then(|e| e.kitty_id)
+                .expect("ID");
+            let mut terminal = Terminal::new(TestBackend::new(2, 2)).expect("terminal");
+            terminal
+                .draw(|f| {
+                    let area = f.area();
+                    graphics.encoded.as_ref().expect("encoded").render(f, area);
+                })
+                .expect("draw");
+            let symbol = terminal.backend().buffer()[(0, 0)].symbol();
+            assert!(symbol.contains("a=T,U=1,f=32,"));
+            assert_eq!(symbol.contains("o=z,"), compressed);
+            assert!(symbol.contains("s=10,v=10,"));
+            graphics
+                .prepare(Some(&BitmapFrame {
+                    row_offset: 1,
+                    ..bitmap
+                }))
+                .expect("pan");
+            assert_eq!(graphics.encoded.as_ref().and_then(|e| e.kitty_id), Some(id));
+            terminal
+                .draw(|f| {
+                    let area = f.area();
+                    graphics.encoded.as_ref().expect("encoded").render(f, area);
+                })
+                .expect("pan draw");
+            assert!(!terminal.backend().buffer()[(0, 0)].symbol().contains("a=T"));
+            graphics.encoded = None;
+        }
     }
 
     #[test]

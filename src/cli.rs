@@ -109,6 +109,10 @@ pub struct Args {
     #[arg(long, default_value = "0", hide_short_help = true)]
     pub margin: u32,
 
+    /// Initial image fit: contain, contain-smart, width, width-smart, height, height-smart. Smart variants trim near-white PDF margins
+    #[arg(long, value_parser = ["contain", "contain-smart", "width", "width-smart", "height", "height-smart"], hide_short_help = true)]
+    pub fit: Option<String>,
+
     /// Disable SVG animation playback; render the static SVG instead
     #[arg(long, hide_short_help = true)]
     pub no_svg_anim: bool,
@@ -267,6 +271,10 @@ impl Args {
             language: self.language.clone(),
             width: self.width,
             margin: self.margin,
+            fit: self
+                .fit
+                .as_deref()
+                .and_then(crate::viewer::image_render::FitMode::parse),
             image_mode: self.image_mode.clone(),
             background: self.background.clone(),
             edge_density: self.edge_density,
@@ -283,6 +291,26 @@ mod tests {
         assert_eq!(ColorArg::Auto.resolve(true, false), StyleMode::TrueColor);
         assert_eq!(ColorArg::Auto.resolve(false, false), StyleMode::Plain);
         assert_eq!(ColorArg::Auto.resolve(true, true), StyleMode::Plain);
+    }
+
+    #[test]
+    fn fit_cli_accepts_six_modes_and_keeps_the_default_unset() {
+        assert!(Args::parse_from(["peek"]).compose_opts().fit.is_none());
+        for spelling in [
+            "contain",
+            "contain-smart",
+            "width",
+            "width-smart",
+            "height",
+            "height-smart",
+        ] {
+            let parsed = Args::parse_from(["peek", "--fit", spelling]);
+            assert_eq!(
+                parsed.compose_opts().fit,
+                crate::viewer::image_render::FitMode::parse(spelling)
+            );
+        }
+        assert!(Args::try_parse_from(["peek", "--fit", "invalid"]).is_err());
     }
 
     #[test]

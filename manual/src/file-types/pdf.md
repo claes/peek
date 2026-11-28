@@ -27,6 +27,27 @@ and displays it through the shared image pipeline, using native graphics when su
 - To step to the next or previous page, press `n` or `p`. The status line shows `page X/Y`.
 - To zoom and pan, use the standard keys. For details, see [Zoom and pan](../viewer/zoom-pan.md).
 
+To cycle fit modes, press `f`: `Contain`, `ContainSmart`, `FitWidth`, `FitWidthSmart`, `FitHeight`,
+and `FitHeightSmart`. The default is `FitWidth`. Ordinary modes fit the whole page. Smart variants
+fit its visible content with a small safety margin. Width fitting allows vertical scrolling, height
+fitting allows horizontal scrolling, and containment shows the entire fitted area. Changing fit
+resets zoom and scrolling.
+
+To select the initial fit, use `--fit`, for example:
+
+```sh
+peek book.pdf --fit width-smart
+```
+
+The option values are `contain`, `contain-smart`, `width`, `width-smart`, `height`, and
+`height-smart`. Smart modes detect text, figures, and annotations in a small page preview, including
+scanned pages. They trim near-white outer margins and retain isolated notes and page numbers.
+Colored backgrounds, scan borders, and full-page artwork can prevent trimming. Very faint marks can
+escape detection. Blank pages and failed detection use the whole page. Bounds are cached per page.
+The first smart view needs an extra render, but scrolling and resizing reuse the detected bounds
+while cached. PDF text extraction is unchanged. Printed output keeps containment but applies smart
+trimming when selected.
+
 Native views render at terminal pixel resolution. In Kitty, vertical scrolling reuses an uploaded
 image band when possible. Movement inside that band changes the displayed rows without rendering or
 uploading pixels again. Reaching a band boundary prepares a replacement while the old image remains

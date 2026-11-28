@@ -248,7 +248,16 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
             .filter(|(keys, _)| {
                 self.renderer.supports_text_overlay() || !keys.contains(&Action::ToggleTextOverlay)
             })
-            .copied()
+            .map(|entry| {
+                if entry.0.contains(&Action::CycleFitMode) && self.renderer.supports_smart_fit() {
+                    (
+                        entry.0,
+                        "Cycle fit (contain / width / height, ordinary or smart margins)",
+                    )
+                } else {
+                    *entry
+                }
+            })
             .collect()
     }
 
@@ -266,6 +275,11 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
                 return Handled::No;
             }
             self.text_overlay = !self.text_overlay;
+            return Handled::Yes;
+        }
+        if action == Action::CycleFitMode && self.renderer.supports_smart_fit() {
+            self.image_config.fit = self.image_config.fit.next_smart();
+            self.pan = ZoomPanState::new();
             return Handled::Yes;
         }
         if let Some(h) = cycle_image_config(action, &mut self.image_config) {
@@ -352,6 +366,62 @@ mod tests {
     use super::super::PagedRender;
     use super::*;
     use crate::viewer::image_render::{Background, FitMode, ImageMode};
+
+    #[test]
+    fn smart_fit_cycle_preserves_all_six_modes_and_resets_zoom_and_pan() {
+        struct SmartRenderer;
+        impl PageRenderer for SmartRenderer {
+            fn page_count(&self) -> usize {
+                2
+            }
+            fn supports_smart_fit(&self) -> bool {
+                true
+            }
+            fn render_page(
+                &self,
+                _: usize,
+                _: ImageConfig,
+                _: RenderArgs,
+                _: &mut Vec<String>,
+            ) -> Result<super::super::PagedRender> {
+                anyhow::bail!("this test only exercises controls")
+            }
+        }
+        let cfg = ImageConfig {
+            mode: ImageMode::Auto,
+            width: 0,
+            background: Background::Auto,
+            margin: 0,
+            style_mode: StyleMode::Plain,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        };
+        let mut mode = PagedImageMode::new(SmartRenderer, cfg);
+        for expected in [
+            FitMode::ContainSmart,
+            FitMode::FitWidth,
+            FitMode::FitWidthSmart,
+            FitMode::FitHeight,
+            FitMode::FitHeightSmart,
+            FitMode::Contain,
+        ] {
+            mode.pan.zoom = crate::viewer::image_render::ZoomLevel::new(3.0);
+            mode.pan.scroll_x = 9;
+            mode.pan.scroll_y = 17;
+            assert!(matches!(mode.handle(Action::CycleFitMode), Handled::Yes));
+            assert_eq!(mode.image_config.fit, expected);
+            assert!(mode.pan.zoom.is_one());
+            assert_eq!((mode.pan.scroll_x, mode.pan.scroll_y), (0, 0));
+        }
+        assert!(
+            mode.help_entries()
+                .iter()
+                .any(|(_, label)| label.contains("smart margins"))
+        );
+        assert_eq!(FitMode::Contain.next(), FitMode::FitWidth);
+        assert_eq!(FitMode::FitWidth.next(), FitMode::FitHeight);
+        assert_eq!(FitMode::FitHeight.next(), FitMode::Contain);
+    }
 
     /// Regression: PagedImageMode must advertise `ScrollLeft` /
     /// `ScrollRight` in its `EXTRA_ACTIONS` slice so the global key

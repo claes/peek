@@ -57,12 +57,12 @@ pub fn compute_grid(
         return (cols, rows.clamp(1, MAX_FIT_CELLS));
     }
     let (cols, rows) = match fit {
-        FitMode::Contain => contain_grid(img_w, img_h, term, aspect),
-        FitMode::FitWidth => {
+        FitMode::Contain | FitMode::ContainSmart => contain_grid(img_w, img_h, term, aspect),
+        FitMode::FitWidth | FitMode::FitWidthSmart => {
             let rows = (img_h as f64 * term.cols as f64 / (img_w as f64 * aspect)) as u32;
             (term.cols.max(1), rows.max(1))
         }
-        FitMode::FitHeight => {
+        FitMode::FitHeight | FitMode::FitHeightSmart => {
             let cols = (img_w as f64 * term.rows as f64 * aspect / img_h as f64) as u32;
             (cols.max(1), term.rows.max(1))
         }

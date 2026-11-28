@@ -426,6 +426,12 @@ view.
 
 #### PDF / Adobe Illustrator ✅
 
+The `f` key cycles ordinary and smart variants of containment, width, and height fitting. The
+`--fit` option selects the initial mode. PDF defaults to ordinary width fitting. Smart fitting trims
+near-white outer margins around visible text, figures, and annotations, with safety padding.
+Detection uses a bounded preview and caches each page's bounds. Blank pages fall back to the whole
+page. Colored backgrounds can prevent trimming, and very faint marks can escape detection.
+
 A `.pdf` file uses the Portable Document Format. It's a binary container with paged content,
 optional attachments, and a metadata dictionary. peek shows it in several views powered by Pdfium.
 
@@ -2008,8 +2014,9 @@ source, `crates/peek-foundation/src/viewer/ui/keys.rs::Action::bindings`.
 Static images, SVG, PDF, CBZ, EPS/PostScript, audio covers, Keynote previews, and font specimens use
 `ratatui-image` with Kitty, Sixel, or iTerm2 when supported. `--image-mode auto` is the default.
 Explicit protocol requests fall back to glyphs with a warning when unavailable. Existing image
-controls and color modes apply to native output. Printing, plain mode, multiplexers, animations,
-EPUB chapter covers, and PDF reconstructed-text overlays retain glyph rendering.
+controls and color modes apply to native output. Kitty uploads use lossless compression after a
+positive capability response. Printing, plain mode, multiplexers, animations, EPUB chapter covers,
+and PDF reconstructed-text overlays retain glyph rendering.
 
 ## Color and rendering
 

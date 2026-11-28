@@ -53,6 +53,9 @@ impl Background {
     }
 }
 
+/// Smart variants fit detected PDF content instead of the whole paper.
+/// Other image sources use ordinary variants.
+///
 /// Which axis constrains the rendered image grid relative to the terminal
 /// viewport. The image is never rotated; only the fitting/scrolling
 /// behavior changes.
@@ -69,24 +72,71 @@ impl Background {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FitMode {
     Contain,
+    ContainSmart,
     FitWidth,
+    FitWidthSmart,
     FitHeight,
+    FitHeightSmart,
 }
 
 impl FitMode {
     pub fn next(self) -> Self {
         match self {
-            Self::Contain => Self::FitWidth,
-            Self::FitWidth => Self::FitHeight,
-            Self::FitHeight => Self::Contain,
+            Self::Contain | Self::ContainSmart => Self::FitWidth,
+            Self::FitWidth | Self::FitWidthSmart => Self::FitHeight,
+            Self::FitHeight | Self::FitHeightSmart => Self::Contain,
+        }
+    }
+
+    /// PDF fit cycle includes content-bound variants between ordinary modes.
+    pub fn next_smart(self) -> Self {
+        match self {
+            Self::Contain => Self::ContainSmart,
+            Self::ContainSmart => Self::FitWidth,
+            Self::FitWidth => Self::FitWidthSmart,
+            Self::FitWidthSmart => Self::FitHeight,
+            Self::FitHeight => Self::FitHeightSmart,
+            Self::FitHeightSmart => Self::Contain,
+        }
+    }
+
+    pub fn is_smart(self) -> bool {
+        matches!(
+            self,
+            Self::ContainSmart | Self::FitWidthSmart | Self::FitHeightSmart
+        )
+    }
+
+    /// Parse the CLI spelling without coupling readers to clap.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "contain" => Some(Self::Contain),
+            "contain-smart" => Some(Self::ContainSmart),
+            "width" => Some(Self::FitWidth),
+            "width-smart" => Some(Self::FitWidthSmart),
+            "height" => Some(Self::FitHeight),
+            "height-smart" => Some(Self::FitHeightSmart),
+            _ => None,
+        }
+    }
+
+    pub fn ordinary(self) -> Self {
+        match self {
+            Self::ContainSmart => Self::Contain,
+            Self::FitWidthSmart => Self::FitWidth,
+            Self::FitHeightSmart => Self::FitHeight,
+            other => other,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Contain => "Contain",
+            Self::ContainSmart => "ContainSmart",
             Self::FitWidth => "FitWidth",
+            Self::FitWidthSmart => "FitWidthSmart",
             Self::FitHeight => "FitHeight",
+            Self::FitHeightSmart => "FitHeightSmart",
         }
     }
 }
@@ -104,7 +154,8 @@ pub struct ImageConfig {
     /// frames because it's a percentile of the gradient histogram.
     pub edge_density: f32,
     /// Which terminal axis constrains the rendered image grid. Toggled
-    /// interactively with `f`; CLI default is `Contain`. Ignored by the
+    /// interactively with `f`; PDF defaults to `FitWidth`, other images
+    /// to `Contain`. Smart variants also trim PDF paper. Axis fitting is ignored by the
     /// pipe / `--print` path, which always uses `Contain` (rows are
     /// unbounded there, so `FitHeight` is meaningless and `FitWidth`
     /// reduces to `Contain` anyway).

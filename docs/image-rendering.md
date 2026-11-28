@@ -28,6 +28,18 @@ continue to work. The library's Kitty placeholders support at most 297 cells on 
 Kitty viewports produce a warning and fall back to glyphs. Native graphics do not change `--print`
 or redirected output.
 
+Kitty uploads use lossless zlib compression when the terminal acknowledges both graphics and
+compression support. The compressed probe shares the existing bounded capability exchange. Missing
+or negative replies keep uploads uncompressed. Encoding stays in the screen layer, so compression
+does not change pixels, geometry, source caches, or other protocols. Moving within a retained band
+and redrawing status text do not compress or upload pixels again.
+
+The library uses its fast compression setting. Compression adds CPU work on both sides in exchange
+for fewer bytes. Photographic content can have little latency benefit even when uploads become
+smaller. Debug builds optimize `flate2` and its `zlib-rs` backend, as they do the image processing
+dependencies, to keep interactive encoding responsive. These profiles do not change release
+settings.
+
 ## Native viewport preparation
 
 RGB8 and RGBA8 sources use a contiguous copy of the visible source region before Lanczos3 resizing.
@@ -56,6 +68,23 @@ Pdfium matrix applies scale and pan. Clipping restricts rendering to the visible
 axis is capped at 4096 pixels. Logical page geometry remains based on a 4096-pixel reference width,
 including margins, so rasterization does not change the fit or scroll bounds. Page rotation,
 CropBoxes, and annotations apply. Form data remains off, as in the whole-page renderer.
+
+PDF fit modes include ordinary and smart variants of containment, width, and height fitting. The `f`
+key cycles all six. `--fit` selects the initial mode. Other image sources keep three ordinary modes.
+Smart fitting detects visible marks in a full-page preview bounded to 1024 pixels per axis, before
+color conversion. Pixels with any RGB channel below 250 count as content. Bounds include all such
+marks, including figures, annotations, isolated footnotes, and scanned text. Detection adds six PDF
+points or two preview pixels of padding per side, whichever is larger, and clips to the page. Blank
+previews and rendering errors fall back to the whole page. Colored backgrounds conservatively retain
+margins. Near-white marks can be missed. Detection requires neither OCR nor text reflow.
+
+Each PDF caches up to 64 content rectangles within a 4 KiB budget. Only smart modes request the
+preview, which is discarded after detection. Native geometry fits the detected rectangle and
+translates its origin while retaining the full paper transform. Clipping restricts visible paper to
+the fitted rectangle, so custom padding stays transparent for composition and opacity checks. Bands
+and viewport caches retain the selected fit in their keys. Glyph and fallback paths crop source
+rasters within the existing source cache budget. The text overlay uses the same translated bounds
+without copying words. Ordinary modes retain whole-page geometry.
 
 The viewport starts with white paper and transparent outer margins. Pdfium renders into an owned
 buffer, which the finishing step reuses for background composition and color conversion. Native PDF
@@ -118,6 +147,13 @@ cargo build --workspace --locked
 python3 scripts/benchmark-pdf.py target/debug/peek test-books/frankenstein.pdf \
   --pdfium-lib /path/to/pdfium/lib > /tmp/pdf-navigation.json
 ```
+
+To compare compressed and uncompressed uploads using the same executable, run once with
+`--decode-images`, then repeat with `--decode-images --kitty-compression`. The second run emulates a
+positive compression response. Decoded-image records include dimensions, compression flags, pixel
+checksums, and decode times. Frame timings include Base64 decoding, decompression, and checksum
+calculation when requested. Matching checksums verify lossless delivery. The harness does not
+simulate Kitty's display or GPU processing, so check responsiveness in your terminal as well.
 
 The script warms navigation before measuring new pages and revisits. It also records pan and zoom
 samples. Use `--scroll-zoom 2 --scroll-steps 90 --samples 1` with the Frankenstein fixture to

@@ -756,6 +756,54 @@ pub(super) mod render_tests {
                     full.pixels().any(|p| p[2] > 200 && p[0] < 40),
                     "annotation must appear"
                 );
+                // Smart bounds are in displayed coordinates, including page
+                // rotation and CropBox translation. Compare their direct fit
+                // with a crop of the full reference, preserving annotations.
+                let dimensions = (
+                    f64::from(page.width().value),
+                    f64::from(page.height().value),
+                );
+                let full_image = DynamicImage::ImageRgba8(full.clone());
+                let bounds = super::super::viewport::ContentBounds::detect(&full_image, dimensions);
+                let expected = bounds.crop(&full_image).into_rgba8();
+                assert!(expected.width() < fw || expected.height() < fh);
+                let (w, h) = expected.dimensions();
+                let fitted = PdfViewport::fit_content(
+                    dimensions,
+                    bounds,
+                    0,
+                    crate::viewer::image_render::zoom::ZoomedView {
+                        base_cols: w,
+                        base_rows: h,
+                        term_cols: w,
+                        term_rows: h,
+                        zoom: 1.0,
+                    },
+                    (0, 0),
+                    (w, h),
+                )
+                .expect("smart projection")
+                .render(&page)
+                .expect("smart render")
+                .pixels
+                .into_rgba8();
+                assert!(
+                    fitted.pixels().any(|p| p[2] > 200 && p[0] < 40),
+                    "smart fit must retain annotations"
+                );
+                let (count, extent) = content_extent(&DynamicImage::ImageRgba8(fitted));
+                let (reference_count, reference_extent) =
+                    content_extent(&DynamicImage::ImageRgba8(expected));
+                assert!(
+                    count.abs_diff(reference_count) < reference_count / 20 + 16,
+                    "smart fit ink coverage: rotation={rotation:?}, cropped={cropped}"
+                );
+                for (actual, reference) in extent.into_iter().zip(reference_extent) {
+                    assert!(
+                        actual.abs_diff(reference) <= 2,
+                        "smart fit position: rotation={rotation:?}, cropped={cropped}"
+                    );
+                }
                 for (x, y, w, h) in [
                     (0, 0, fw, fh),
                     (37, 53, fw - 70, fh - 90),
@@ -766,6 +814,7 @@ pub(super) mod render_tests {
                         scale: (2.0, 2.0),
                         offset: (-(x as f32), -(y as f32)),
                         page_size: (fw as f32, fh as f32),
+                        content_bounds: super::super::viewport::ContentBounds::PAGE,
                     };
                     let direct = viewport.render(&page).expect("direct").pixels.into_rgba8();
                     let expected = image::imageops::crop_imm(&full, x, y, w, h).to_image();
@@ -779,6 +828,7 @@ pub(super) mod render_tests {
                     scale: (2.0, 2.0),
                     offset: (13.0, 17.0),
                     page_size: (fw as f32, fh as f32),
+                    content_bounds: super::super::viewport::ContentBounds::PAGE,
                 }
                 .render(&page)
                 .expect("padded")

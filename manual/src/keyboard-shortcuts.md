@@ -83,7 +83,7 @@ move between matches instead. To get chapter stepping back, press `Esc` to clear
 | -------- | ------------------------------------------------------------------------------------- |
 | `m`, `M` | Cycle the render mode: `full`, `block`, `geo`, `ascii`, `contour`                     |
 | `b`, `B` | Cycle the background: `auto`, `black`, `white`, `checkerboard`. `checker` is an alias |
-| `f`      | Cycle the fit mode: `Contain`, `FitWidth`, `FitHeight`                                |
+| `f`      | Cycle fit: `Contain`, `FitWidth`, `FitHeight`. PDFs also include smart variants       |
 | `+`, `=` | Zoom in by 1.25× for each step, up to 16×                                             |
 | `-`      | Zoom out by 1.25× for each step                                                       |
 | `0`      | Reset the zoom to 1× and pan to the origin                                            |

@@ -296,6 +296,12 @@ fontdue = { workspace = true }
 # these are unusably slow without at least -O2
 [profile.dev.package.image]
 opt-level = 2
+# Kitty uploads use flate2's zlib-rs backend. Keep compression responsive
+# in debug builds, alongside the image processing dependencies above.
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.zlib-rs]
+opt-level = 2
 [profile.dev.package.zune-inflate]
 opt-level = 2
 [profile.dev.package.zune-jpeg]

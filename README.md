@@ -43,8 +43,9 @@ shortcuts, extraction, themes, and the full command-line reference.
 - **ASCII-art image rendering.** peek renders images with glyph-matched 24-bit color. Animated GIFs
   work too.
 - **Documents.** peek reads Markdown, Jupyter notebooks (`.ipynb`), PDF, Adobe Illustrator (`.ai`),
-  DOCX, ODT, RTF, EPUB, and CBZ. PDF pages render as images. An optional reconstructed-text overlay
-  (`o`) writes the real text over the pixels at a matching zoom.
+  DOCX, ODT, RTF, EPUB, and CBZ. PDF pages render as images. Use `--fit width-smart` to trim
+  near-white page margins. An optional reconstructed-text overlay (`o`) writes the real text over
+  the pixels at a matching zoom.
 - **Email.** peek reads `.eml` messages and `.mbox` mailboxes. It renders the headers and the body,
   lists the attachments, and extracts them. You can drill into a message from the message list.
 - **Calendars and contacts.** peek renders iCalendar (`.ics`) files as agenda cards and vCard

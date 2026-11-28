@@ -1,7 +1,8 @@
 # Images
 
 peek displays static images as pixels when your terminal supports Kitty, Sixel, or iTerm2 graphics.
-The default `auto` mode selects a protocol. Other terminals use glyph art in 24-bit color.
+The default `auto` mode selects a protocol. Kitty uploads use lossless compression when your
+terminal confirms support. Other terminals use glyph art in 24-bit color.
 
 ![A photo rendered as glyph-matched color art in the default mode](../img/image-render.webp)
 
@@ -76,7 +77,8 @@ To cycle through the backgrounds, press `b`. To pick one from the command line, 
 
 ## Fit modes
 
-To cycle through the fit modes, press `f`.
+To cycle through the fit modes, press `f`. To select the initial fit, use `--fit contain`,
+`--fit width`, or `--fit height`.
 
 | Mode        | Behavior                                                                                 |
 | ----------- | ---------------------------------------------------------------------------------------- |
@@ -84,7 +86,9 @@ To cycle through the fit modes, press `f`.
 | `FitWidth`  | The image fills the terminal width. Its height grows freely, so you scroll vertically.   |
 | `FitHeight` | The image fills the terminal height. Its width grows freely, so you scroll horizontally. |
 
-Output to a pipe or with `--print` always uses `Contain`.
+Output to a pipe or with `--print` always uses containment. [PDF pages](pdf.md#read) also offer
+smart variants that trim near-white outer margins. Other image views use the corresponding ordinary
+fit.
 
 The regular [scroll keys](../keyboard-shortcuts.md#navigation) move along the axis that overflows.
 In `FitWidth`, they scroll vertically. In `FitHeight`, they scroll horizontally. The keys that jump

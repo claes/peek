@@ -501,7 +501,8 @@ owning protocol objects. `screen_graphics` owns capability detection and a singl
 `ratatui-image` protocol. It defers deletion of replaced Kitty uploads until the new frame is drawn
 inside a synchronized update. Shutdown also deletes owned uploads. Pixel identity and placement
 identity are separate, so changing a retained band's visible row offset reuses its encoded protocol
-and upload.
+and upload. Kitty compression is negotiated and applied in this screen layer. File readers and
+prepared-pixel cache keys remain independent of the transport encoding.
 
 `ImageView` and the shared paged-image helper crop the source before encoding. Native intermediates
 stay viewport-sized and have a 4096-pixel maximum axis. File readers retain their existing source
@@ -552,6 +553,12 @@ Vec<String> lines
 
 **The order matters:** resize _before_ you composite. Otherwise, the checkerboard doesn't line up
 with the glyph grid at the final resolution.
+
+PDF smart fit variants detect a content rectangle from a bounded preview before computing the
+logical grid. Native PDF rendering fits that rectangle directly. Glyph rendering crops the source.
+The selected variant stays in viewport cache keys. The paged renderer advertises smart-fit support
+so PDFs cycle six modes while other sources keep three. The `--fit` option reaches readers through
+the optional `ComposeOpts.fit`. PDF keeps its width default when the option is absent.
 
 **Windowed render:** under `FitWidth` or `FitHeight`, the prepared grid can be larger than the
 terminal. The renderer never builds full lines and slices them afterward, because taking a

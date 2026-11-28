@@ -264,6 +264,11 @@ pub trait PageRenderer {
     /// Total page count.
     fn page_count(&self) -> usize;
 
+    /// Whether the fit cycle can include detected content bounds.
+    fn supports_smart_fit(&self) -> bool {
+        false
+    }
+
     /// Whether this renderer can honor [`RenderArgs::text_overlay`] —
     /// true only when the source carries a text layer with positions
     /// (PDF). Gates the `o` toggle and its help row so image-only
