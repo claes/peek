@@ -502,14 +502,15 @@ owning protocol objects. `screen_graphics` owns capability detection and a singl
 
 `ImageView` and the shared paged-image helper crop the source before encoding. Native intermediates
 stay viewport-sized and have a 4096-pixel maximum axis. File readers retain their existing source
-caches and input guards. PDF native views select source resolution from viewport density and zoom,
-while keeping logical page geometry independent of sampling. Each PDF has byte-bounded caches for
-source rasters and prepared native viewports. Shared source ownership avoids full-page copies when
-no padding is needed. See [Image rendering](image-rendering.md#pdf-page-preparation) for limits and
-measurement instructions. Unsupported requests and encoding failures degrade to glyph rendering.
-Capability queries use the library's query generator and response parser over the input layer's
-bounded terminal exchange. This avoids leaving a background stdin reader after a detection timeout.
-Print output remains separate and never queries graphics capabilities.
+caches and input guards. PDF native views render directly into the visible bitmap at terminal pixel
+resolution, with logical page geometry independent of rasterization. Each PDF has byte-bounded
+caches for prepared native viewports and whole-page source rasters used by glyphs, overlays, and the
+direct-render fallback. Shared source ownership avoids full-page copies when no padding is needed.
+See [Image rendering](image-rendering.md#pdf-page-preparation) for limits and measurement
+instructions. Unsupported requests and encoding failures degrade to glyph rendering. Capability
+queries use the library's query generator and response parser over the input layer's bounded
+terminal exchange. This avoids leaving a background stdin reader after a detection timeout. Print
+output remains separate and never queries graphics capabilities.
 
 ## Image rendering pipeline
 

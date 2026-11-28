@@ -162,6 +162,20 @@ impl Doc {
         bitmap.as_image().context("pdfium bitmap → image failed")
     }
 
+    /// Rasterize only the visible native viewport, without a whole-page bitmap.
+    pub(super) fn render_viewport(
+        &self,
+        idx: usize,
+        viewport: super::viewport::PdfViewport,
+    ) -> Result<DynamicImage> {
+        let _timing = crate::viewer::profile::PdfTimer::start("rasterize_viewport");
+        let pages = self.inner.document.pages();
+        let page = pages
+            .get(idx as i32)
+            .with_context(|| format!("page {idx} not found"))?;
+        viewport.render(&page)
+    }
+
     /// Whether the document has any extractable text in its first few
     /// pages. Image-only PDFs (scans) and outlined-vector artwork
     /// (Illustrator `.ai`) carry no text layer, so the text view would
@@ -657,6 +671,124 @@ pub(super) mod render_tests {
             }
         }
         doc
+    }
+
+    /// Compare the matrix viewport against Pdfium's independent full-page
+    /// renderer, including intrinsic rotation, CropBoxes, and annotations.
+    pub fn assert_direct_regions() {
+        use super::super::viewport::PdfViewport;
+        for rotation in [
+            PdfPageRenderRotation::None,
+            PdfPageRenderRotation::Degrees90,
+            PdfPageRenderRotation::Degrees180,
+            PdfPageRenderRotation::Degrees270,
+        ] {
+            for cropped in [false, true] {
+                let mut document = pdfium()
+                    .expect("Pdfium")
+                    .create_new_pdf()
+                    .expect("document");
+                let mut page = document
+                    .pages_mut()
+                    .create_page_at_end(PdfPagePaperSize::new_custom(
+                        PdfPoints::new(200.0),
+                        PdfPoints::new(300.0),
+                    ))
+                    .expect("page");
+                page.objects_mut()
+                    .create_path_object_rect(
+                        PdfRect::new(
+                            PdfPoints::new(45.0),
+                            PdfPoints::new(30.0),
+                            PdfPoints::new(240.0),
+                            PdfPoints::new(160.0),
+                        ),
+                        None,
+                        None,
+                        Some(PdfColor::RED),
+                    )
+                    .expect("rectangle");
+                {
+                    let annotations = page.annotations_mut();
+                    let mut annotation =
+                        annotations.create_square_annotation().expect("annotation");
+                    annotation
+                        .set_bounds(PdfRect::new(
+                            PdfPoints::new(120.0),
+                            PdfPoints::new(60.0),
+                            PdfPoints::new(190.0),
+                            PdfPoints::new(120.0),
+                        ))
+                        .expect("annotation bounds");
+                    annotation
+                        .set_fill_color(PdfColor::BLUE)
+                        .expect("annotation fill");
+                    annotation
+                        .set_stroke_color(PdfColor::BLUE)
+                        .expect("annotation stroke");
+                }
+                if cropped {
+                    page.boundaries_mut()
+                        .set_crop(PdfRect::new(
+                            PdfPoints::new(30.0),
+                            PdfPoints::new(20.0),
+                            PdfPoints::new(250.0),
+                            PdfPoints::new(180.0),
+                        ))
+                        .expect("CropBox");
+                }
+                page.set_rotation(rotation);
+                let fw = (page.width().value * 2.0).round() as u32;
+                let fh = (page.height().value * 2.0).round() as u32;
+                let full = page
+                    .render_with_config(
+                        &PdfRenderConfig::new().set_target_size(fw as i32, fh as i32),
+                    )
+                    .expect("full reference")
+                    .as_image()
+                    .expect("reference image")
+                    .into_rgba8();
+                assert!(
+                    full.pixels().any(|p| p[2] > 200 && p[0] < 40),
+                    "annotation must appear"
+                );
+                for (x, y, w, h) in [
+                    (0, 0, fw, fh),
+                    (37, 53, fw - 70, fh - 90),
+                    (fw - 1, fh - 1, 1, 1),
+                ] {
+                    let viewport = PdfViewport {
+                        size: (w, h),
+                        scale: (2.0, 2.0),
+                        offset: (-(x as f32), -(y as f32)),
+                        page_size: (fw as f32, fh as f32),
+                    };
+                    let direct = viewport.render(&page).expect("direct").into_rgba8();
+                    let expected = image::imageops::crop_imm(&full, x, y, w, h).to_image();
+                    assert!(
+                        direct.as_raw() == expected.as_raw(),
+                        "rotation={rotation:?}, cropped={cropped}, roi=({x},{y},{w},{h})"
+                    );
+                }
+                let padded = PdfViewport {
+                    size: (fw + 26, fh + 34),
+                    scale: (2.0, 2.0),
+                    offset: (13.0, 17.0),
+                    page_size: (fw as f32, fh as f32),
+                }
+                .render(&page)
+                .expect("padded")
+                .into_rgba8();
+                assert_eq!(padded.get_pixel(0, 0).0, [0, 0, 0, 0]);
+                assert_eq!(padded.get_pixel(fw + 25, fh + 33).0, [0, 0, 0, 0]);
+                assert_eq!(
+                    image::imageops::crop_imm(&padded, 13, 17, fw, fh)
+                        .to_image()
+                        .as_raw(),
+                    full.as_raw()
+                );
+            }
+        }
     }
 
     // Sampling normalized coordinates avoids scanning millions of source

@@ -181,14 +181,17 @@ Kitty uploads. Session render results retain shared bitmap buffers, but do not r
 objects.
 
 This output bound does not limit source decoding. Existing file and non-file image guards remain in
-force. Native PDF source widths use 512-, 1024-, 2048-, or 4096-pixel buckets selected from the
-viewport and zoom. PDF source rasters have a 32-million-pixel limit before allocation. Portrait
-pages can exceed 4096 pixels in height within that area limit. Glyph and print paths retain the
-4096-pixel target width. Zoom crops the source rather than allocating a full enlarged page.
+force. Native PDF views render directly into a viewport-sized buffer, without a whole-page bitmap or
+resize intermediates. Pdfium can still allocate memory for off-screen content and embedded images.
+The whole-page fallback uses 512-, 1024-, 2048-, or 4096-pixel source buckets selected from viewport
+density and zoom. PDF source rasters have a 32-million-pixel limit before allocation. Portrait pages
+can exceed 4096 pixels in height within that area limit. Glyph and print paths retain the 4096-pixel
+target width. Zoom never allocates a full enlarged page.
 
 Each open PDF retains at most 128 MiB of source pixel buffers and 32 MiB of prepared native viewport
-buffers. Each cache also holds at most 64 entries. Eviction releases cache ownership, but the active
-screen or session can still hold shared buffers. These are limits on retained cache payloads, not
-process memory. Metadata, the original PDF bytes, Pdfium allocations, image padding, temporary
-resize and composite buffers, and protocol encoding need additional memory. Nested documents have
-separate cache budgets. Positioned overlay words retain their existing single-page cache.
+buffers. Successful direct viewport rendering does not populate the source cache. Each cache also
+holds at most 64 entries. Eviction releases cache ownership, but the active screen or session can
+still hold shared buffers. These are limits on retained cache payloads, not process memory.
+Metadata, the original PDF bytes, Pdfium allocations, image padding, temporary processing buffers,
+and protocol encoding need additional memory. Nested documents have separate cache budgets.
+Positioned overlay words retain their existing single-page cache.

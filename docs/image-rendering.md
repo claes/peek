@@ -10,10 +10,11 @@ The screen layer owns protocol detection, encoding, and cleanup. File-type modes
 RGBA pixels and a destination cell rectangle through `Window` or `PagedRender`. The session caches
 that result. The screen retains only the active encoded image. Status updates reuse both caches.
 
-The renderer uses the existing fit and zoom geometry to crop a source pixel region, then resizes
-that crop to the pixel dimensions of the viewport. Each output axis is capped at 4096 pixels, with
-aspect preserved. Margins, background composition, grayscale, and reduced palettes apply before
-encoding. Input budgets and decoder allocation limits still apply independently.
+For bitmap sources, the renderer uses the existing fit and zoom geometry to crop a source pixel
+region, then resizes that crop to the pixel dimensions of the viewport. Native PDF views instead ask
+Pdfium to render directly into that viewport. Each output axis is capped at 4096 pixels, with aspect
+preserved. Margins, background composition, grayscale, and reduced palettes apply before encoding.
+Input budgets and decoder allocation limits still apply independently.
 
 This path serves raster images, static SVG, PDF, CBZ, EPS/PostScript, audio covers, Keynote
 previews, and font specimens. Animations and EPUB chapter covers use glyphs. PDF text overlays also
@@ -48,16 +49,29 @@ pixel formats, backgrounds, and color modes.
 
 ## PDF page preparation
 
-Native PDF views choose a source width of 512, 1024, 2048, or 4096 pixels from the viewport,
-terminal cell pixels, fit mode, and zoom. A 25% sampling allowance precedes bucket selection.
-Logical page geometry remains based on a 4096-pixel reference width, including margins, so changing
-source resolution does not move the page. Source allocation is limited to 32 million pixels before
-Pdfium renders. Unusually tall pages use a lower sampling density to fit that limit.
+Native PDF views render the visible page region directly at terminal pixel resolution. An explicit
+Pdfium matrix applies scale and pan. Clipping restricts rendering to the visible paper. Each output
+axis is capped at 4096 pixels. Logical page geometry remains based on a 4096-pixel reference width,
+including margins, so rasterization does not change the fit or scroll bounds. Page rotation,
+CropBoxes, and annotations apply. Form data remains off, as in the whole-page renderer.
 
-Each PDF retains recent source rasters within 128 MiB and prepared native viewports within 32 MiB.
-Both caches evict the least recently used entries and retain at most 64 entries. Source hits reuse
-sufficient detail without rendering a smaller version. Viewport hits reuse immutable pixel buffers.
-Protocol encoding and upload still occur when the screen replaces its active image.
+The viewport starts with white paper and transparent outer margins. Pdfium renders into an owned
+buffer, which the finishing step reuses for background composition and color conversion. Native PDF
+rendering skips whole-page rasterization, crop copies, and Lanczos resizing. Text and vector edges
+can differ from the previous output rendered at a higher resolution because Pdfium rasterizes at
+display resolution. Clipping bounds the destination bitmap, but Pdfium can still parse off-screen
+content or decode an entire embedded image.
+
+Each PDF retains prepared native viewports within 32 MiB. Viewport hits reuse immutable pixel
+buffers. Protocol encoding and upload still occur when the screen replaces its active image.
+Successful direct renders do not populate the source cache.
+
+If direct rendering fails, peek tries the whole-page pipeline. This fallback selects a source width
+of 512, 1024, 2048, or 4096 pixels from viewport density and zoom, including a 25% sampling
+allowance. Source allocation is limited to 32 million pixels. Recent source rasters share a 128 MiB
+cache with glyph output and text overlays. Both pixel caches evict the least recently used entries
+and retain at most 64 entries. These budgets bound retained payloads, not Pdfium's internal
+allocations or total process memory.
 
 Paged image preparation shares source pixels through `Arc<DynamicImage>`. Zero-margin preparation
 does not copy the full page. Padding can require an owned image. PDF glyph output,
@@ -83,8 +97,9 @@ stderr timings for document opening, rasterization, viewport preparation, protoc
 terminal writes. The harness captures stderr separately so diagnostics do not enter the terminal. Do
 not enable this variable during normal interactive use. Stage timings overlap the overall navigation
 timing and must not be added to it. Cache hits omit the stages they bypass. Viewport substage labels
-are `viewport_copy`, `viewport_resize`, `viewport_opacity`, `viewport_composite`, `viewport_rgba`,
-and `viewport_color`. Stages that the selected fast path skips produce no timing entry.
+include `rasterize_viewport` for direct PDF rasterization and `viewport_copy`, `viewport_resize`,
+`viewport_opacity`, `viewport_composite`, `viewport_rgba`, and `viewport_color`. Stages that the
+selected fast path skips produce no timing entry.
 
 For a direct comparison of the reference, contiguous-buffer, and combined preparation paths, run the
 development benchmark explicitly. It uses alternating order and five samples per path for RGB,

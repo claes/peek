@@ -1,6 +1,6 @@
 //! PDF page rasterization with byte-bounded source and native viewport
-//! caches. Source resolution follows the native viewport and zoom;
-//! logical geometry remains based on the historical 4096-pixel width.
+//! caches. Native views render directly into the visible bitmap; logical
+//! geometry remains based on the historical 4096-pixel width.
 //! Glyph output and reconstructed-text overlays keep that source width.
 
 use std::cell::{OnceCell, RefCell};
@@ -12,16 +12,19 @@ use image::DynamicImage;
 use super::cache::ByteCache;
 use super::package::Doc;
 use super::text_overlay::{self, PageWords};
+use super::viewport::{PdfViewport, REFERENCE_WIDTH, reference_size};
+use crate::types::image::native_render::{bounded_pixels, finish_bitmap};
 use crate::types::image::paged_render::{
     render_shared_image_window, render_shared_image_window_mapped,
     render_shared_image_window_with_grid,
 };
 use crate::types::image::pipeline::ImageConfig;
 use crate::types::image::pipeline::render::compute_grid;
+use crate::viewer::image_render::zoom::ZoomedView;
 use crate::viewer::paged::{PageRenderer, PagedRender, RenderArgs, image_placeholder};
 
 /// Reference width for geometry and the highest sampling bucket.
-const PDF_SOURCE_WIDTH_PX: u32 = 4096;
+const PDF_SOURCE_WIDTH_PX: u32 = REFERENCE_WIDTH;
 const SOURCE_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const VIEWPORT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -75,6 +78,67 @@ impl PdfPageRenderer {
         })
     }
 
+    fn direct_viewport(
+        &self,
+        idx: usize,
+        grid: (u32, u32),
+        config: ImageConfig,
+        args: RenderArgs,
+    ) -> Result<PagedRender> {
+        let _timing = crate::viewer::profile::PdfTimer::start("viewport_prepare");
+        let view = ZoomedView {
+            base_cols: grid.0,
+            base_rows: grid.1,
+            term_cols: args.term.cols,
+            term_rows: args.term.rows,
+            zoom: args.zoom.factor(),
+        };
+        let (cols, rows) = view.viewport();
+        let (cw, ch) = args.graphics.cell_pixels(args.term.cell_h_over_w);
+        let request = PdfViewport::new(
+            self.page_dimensions(idx)?,
+            config.margin,
+            view,
+            (args.scroll_x, args.scroll_y),
+            bounded_pixels(cols, rows, cw, ch),
+        )?;
+        let pixels = self.doc.render_viewport(idx, request)?;
+        let config = ImageConfig {
+            style_mode: args.style_mode,
+            ..config
+        };
+        Ok(finish_bitmap(
+            pixels,
+            config,
+            view,
+            args.graphics.resolve(config.mode, args.style_mode),
+        ))
+    }
+
+    fn sampled_viewport(
+        &self,
+        idx: usize,
+        width: u32,
+        grid: (u32, u32),
+        config: ImageConfig,
+        args: RenderArgs,
+    ) -> Result<PagedRender> {
+        let img = self.page_bitmap(idx, width)?;
+        let sampled_margin = (f64::from(config.margin) * f64::from(img.width())
+            / f64::from(PDF_SOURCE_WIDTH_PX))
+        .round() as u32;
+        Ok(render_shared_image_window_with_grid(
+            img,
+            ImageConfig {
+                margin: sampled_margin,
+                ..config
+            },
+            args,
+            Some(grid),
+        )
+        .0)
+    }
+
     /// Get page `idx`'s positioned words, extracting on a single-slot
     /// cache miss.
     fn page_words(&self, idx: usize) -> Result<Arc<PageWords>> {
@@ -107,7 +171,9 @@ impl PageRenderer for PdfPageRenderer {
         args: RenderArgs,
         warnings: &mut Vec<String>,
     ) -> Result<PagedRender> {
-        let native = !args.text_overlay
+        let native = args.term.cols > 0
+            && args.term.rows > 0
+            && !args.text_overlay
             && args
                 .graphics
                 .resolve(config.mode, args.style_mode)
@@ -128,8 +194,30 @@ impl PageRenderer for PdfPageRenderer {
                 ));
             }
         };
-        let key = ViewportKey::new(idx, width, config, args);
+        let key = ViewportKey::new(idx, config, args);
         if native && let Some(render) = self.viewports.borrow_mut().get(&key) {
+            return Ok(render);
+        }
+        if native {
+            let render = with_fallback(
+                || self.direct_viewport(idx, grid, config, args),
+                || self.sampled_viewport(idx, width, grid, config, args),
+            );
+            let render = match render {
+                Ok(render) => render,
+                Err(e) => {
+                    warnings.push(format!("page {}: render failed: {e:#}", idx + 1));
+                    return Ok(image_placeholder(
+                        &format!("[page {} render failed]", idx + 1),
+                        args.term,
+                    ));
+                }
+            };
+            if let Some(bitmap) = &render.bitmap {
+                self.viewports
+                    .borrow_mut()
+                    .insert(key, render.clone(), bitmap.rgba.len());
+            }
             return Ok(render);
         }
         let img = match self.page_bitmap(idx, width) {
@@ -142,27 +230,6 @@ impl PageRenderer for PdfPageRenderer {
                 ));
             }
         };
-        if native {
-            let sampled_margin = (f64::from(config.margin) * f64::from(img.width())
-                / f64::from(PDF_SOURCE_WIDTH_PX))
-            .round() as u32;
-            let render = render_shared_image_window_with_grid(
-                img,
-                ImageConfig {
-                    margin: sampled_margin,
-                    ..config
-                },
-                args,
-                Some(grid),
-            )
-            .0;
-            if let Some(bitmap) = &render.bitmap {
-                self.viewports
-                    .borrow_mut()
-                    .insert(key, render.clone(), bitmap.rgba.len());
-            }
-            return Ok(render);
-        }
         if !args.text_overlay {
             return Ok(render_shared_image_window(img, config, args));
         }
@@ -182,6 +249,19 @@ impl PageRenderer for PdfPageRenderer {
         }
         Ok(render)
     }
+}
+
+fn with_fallback<T>(
+    direct: impl FnOnce() -> Result<T>,
+    fallback: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    direct().or_else(|direct_error| {
+        fallback().map_err(|error| {
+            error.context(format!(
+                "direct viewport failed: {direct_error:#}; fallback failed"
+            ))
+        })
+    })
 }
 
 fn cached_bitmap(
@@ -210,7 +290,6 @@ fn cached_bitmap(
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ViewportKey {
     page: usize,
-    bucket: u32,
     cols: u32,
     rows: u32,
     aspect: u64,
@@ -226,10 +305,9 @@ struct ViewportKey {
 }
 
 impl ViewportKey {
-    fn new(page: usize, bucket: u32, config: ImageConfig, args: RenderArgs) -> Self {
+    fn new(page: usize, config: ImageConfig, args: RenderArgs) -> Self {
         Self {
             page,
-            bucket,
             cols: args.term.cols,
             rows: args.term.rows,
             aspect: args.term.cell_h_over_w.to_bits(),
@@ -253,9 +331,7 @@ fn native_layout(
     config: ImageConfig,
     args: RenderArgs,
 ) -> (u32, (u32, u32)) {
-    let reference_height = (f64::from(PDF_SOURCE_WIDTH_PX) * dimensions.1 / dimensions.0)
-        .round()
-        .max(1.0) as u32;
+    let (_, reference_height) = reference_size(dimensions);
     let padding = config.margin.saturating_mul(2);
     let grid = compute_grid(
         PDF_SOURCE_WIDTH_PX.saturating_add(padding),
@@ -358,8 +434,8 @@ mod tests {
     fn viewport_key_tracks_every_native_render_input() {
         let c = config();
         let a = args(1.0, false);
-        let key = ViewportKey::new(0, 1024, c, a);
-        let different = |c, a| assert!(key != ViewportKey::new(0, 1024, c, a));
+        let key = ViewportKey::new(0, c, a);
+        let different = |c, a| assert!(key != ViewportKey::new(0, c, a));
         different(ImageConfig { margin: 2, ..c }, a);
         different(ImageConfig { width: 40, ..c }, a);
         different(
@@ -429,8 +505,7 @@ mod tests {
                 ..a
             },
         );
-        assert!(key != ViewportKey::new(1, 1024, c, a));
-        assert!(key != ViewportKey::new(0, 2048, c, a));
+        assert!(key != ViewportKey::new(1, c, a));
         let native_args = RenderArgs {
             style_mode: StyleMode::TrueColor,
             graphics: crate::viewer::image_render::GraphicsCapabilities {
@@ -443,7 +518,6 @@ mod tests {
         assert!(
             ViewportKey::new(
                 0,
-                1024,
                 ImageConfig {
                     mode: ImageMode::Kitty,
                     ..c
@@ -451,7 +525,6 @@ mod tests {
                 native_args
             ) != ViewportKey::new(
                 0,
-                1024,
                 ImageConfig {
                     mode: ImageMode::Sixel,
                     ..c
@@ -607,6 +680,84 @@ mod tests {
             }
         }
         assert!(warnings.is_empty(), "{warnings:?}");
+        for page in 0..2 {
+            assert!(
+                renderer.cached.borrow_mut().get(&page).is_none(),
+                "direct views must not retain source rasters"
+            );
+        }
+    }
+
+    fn assert_backgrounds_and_colors(doc: Doc) {
+        let renderer = PdfPageRenderer::new(doc);
+        let mut c = config();
+        c.mode = ImageMode::Kitty;
+        c.fit = FitMode::Contain;
+        c.margin = 256;
+        let mut a = args(1.0, false);
+        a.term = TermSize {
+            cols: 40,
+            rows: 24,
+            cell_h_over_w: 2.0,
+        };
+        a.graphics = crate::viewer::image_render::GraphicsCapabilities {
+            kitty: true,
+            cell_width: 8,
+            cell_height: 16,
+            ..Default::default()
+        };
+        let mut warnings = Vec::new();
+        for (background, expected) in [
+            (Background::Auto, [0, 0, 0]),
+            (Background::Black, [0, 0, 0]),
+            (Background::White, [255, 255, 255]),
+            (Background::Checkerboard, [204, 204, 204]),
+        ] {
+            c.background = background;
+            for style in [
+                StyleMode::TrueColor,
+                StyleMode::Grayscale,
+                StyleMode::Ansi16,
+                StyleMode::Ansi256,
+            ] {
+                a.style_mode = style;
+                let bitmap = renderer
+                    .render_page(0, c, a, &mut warnings)
+                    .expect("background")
+                    .bitmap
+                    .expect("native");
+                assert_eq!(
+                    &bitmap.rgba[..3],
+                    &style.pixel_rgb(expected),
+                    "margin background"
+                );
+                let center = ((bitmap.height / 2 * bitmap.width + bitmap.width / 2) * 4) as usize;
+                assert_eq!(
+                    &bitmap.rgba[center..center + 3],
+                    &style.pixel_rgb([255, 0, 0]),
+                    "page color"
+                );
+                assert!(bitmap.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            }
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn direct_failure_uses_fallback_and_retains_both_errors_on_failure() {
+        let unused = || -> Result<u32> { panic!("fallback called after direct success") };
+        assert_eq!(with_fallback(|| Ok(7), unused).expect("direct"), 7);
+        assert_eq!(
+            with_fallback(|| anyhow::bail!("direct error"), || Ok(9)).expect("fallback"),
+            9
+        );
+        let error = with_fallback::<u32>(
+            || anyhow::bail!("direct error"),
+            || anyhow::bail!("source error"),
+        )
+        .expect_err("both failed");
+        let message = format!("{error:#}");
+        assert!(message.contains("direct error") && message.contains("source error"));
     }
 
     /// Keep all Pdfium rendering checks in one test because its process-wide
@@ -615,6 +766,8 @@ mod tests {
     fn text_overlay_end_to_end() {
         let Some(doc) = fixture_doc() else { return };
         let scale_fixture = package::render_tests::assert_source_scale();
+        package::render_tests::assert_direct_regions();
+        assert_backgrounds_and_colors(scale_fixture.clone());
         assert_viewport_content_scale(scale_fixture);
 
         // Page 1 (the first text page — page 0 is a cover image):

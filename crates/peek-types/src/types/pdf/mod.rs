@@ -21,6 +21,7 @@ pub mod package;
 pub mod page_renderer;
 pub mod text_overlay;
 pub mod text_renderer;
+mod viewport;
 
 pub use info::PdfStats;
 pub(crate) use page_renderer::PdfPageRenderer;

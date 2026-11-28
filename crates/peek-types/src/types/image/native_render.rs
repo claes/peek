@@ -32,7 +32,6 @@ pub(crate) fn render_bitmap(
         term_rows: term.rows,
         zoom,
     };
-    let (effective_cols, effective_rows) = view.effective();
     let (viewport_cols, viewport_rows) = view.viewport();
     let (mut sx, mut sy) = scroll;
     view.clamp_scroll(&mut sx, &mut sy);
@@ -40,8 +39,21 @@ pub(crate) fn render_bitmap(
     let (cw, ch) = graphics.cell_pixels(term.cell_h_over_w);
     let (w, h) = bounded_pixels(viewport_cols, viewport_rows, cw, ch);
     let resized = resize_viewport(&prep.source, roi, (w, h));
-    let rgba = finish_viewport(resized, config);
-    Some(PagedRender {
+    Some(finish_bitmap(resized, config, view, protocol))
+}
+
+/// Finish already-sized pixels without cropping or resizing them again.
+pub(crate) fn finish_bitmap(
+    pixels: DynamicImage,
+    config: ImageConfig,
+    view: ZoomedView,
+    protocol: crate::viewer::image_render::ImageMode,
+) -> PagedRender {
+    let (effective_cols, effective_rows) = view.effective();
+    let (viewport_cols, viewport_rows) = view.viewport();
+    let (w, h) = pixels.dimensions();
+    let rgba = finish_viewport(pixels, config);
+    PagedRender {
         lines: Vec::new(),
         bitmap: Some(BitmapFrame {
             rgba: Arc::from(rgba.into_raw()),
@@ -55,7 +67,7 @@ pub(crate) fn render_bitmap(
         effective_rows,
         viewport_cols,
         viewport_rows,
-    })
+    }
 }
 
 // A contiguous crop lets image's concrete-buffer resizer avoid dynamic
@@ -125,7 +137,7 @@ fn finish_viewport(resized: DynamicImage, config: ImageConfig) -> RgbaImage {
     rgba
 }
 
-fn bounded_pixels(cols: u32, rows: u32, cw: u32, ch: u32) -> (u32, u32) {
+pub(crate) fn bounded_pixels(cols: u32, rows: u32, cw: u32, ch: u32) -> (u32, u32) {
     let width = u64::from(cols) * u64::from(cw);
     let height = u64::from(rows) * u64::from(ch);
     let scale = (4096.0 / width.max(height).max(1) as f64).min(1.0);
