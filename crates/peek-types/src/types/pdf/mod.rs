@@ -18,6 +18,8 @@ pub mod extract;
 pub mod info;
 pub mod info_gather;
 pub mod info_render;
+#[cfg(test)]
+mod opacity_tests;
 pub mod package;
 pub mod page_renderer;
 pub mod text_overlay;

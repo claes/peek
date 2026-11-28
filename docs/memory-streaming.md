@@ -175,10 +175,12 @@ Native rendering crops a visible source region and resizes it to terminal pixel 
 4096-pixel maximum axis bounds the RGBA output to 64 MiB. RGB8 and RGBA8 preparation can also
 allocate a temporary contiguous crop of up to 64 MiB of visible source pixels. Larger regions and
 other formats use a borrowed view instead. The resizing step can allocate additional intermediate
-buffers. Opaque RGBA finishing reuses the resized buffer. Shared-buffer packaging and the encoder
-can allocate additional protocol buffers. The screen retains one encoded image and releases replaced
-Kitty uploads. Session render results retain shared bitmap buffers, but do not retain protocol
-objects.
+buffers. Opaque RGBA finishing reuses the resized buffer. PDF rasters whose white paper covers the
+entire output carry an opacity guarantee, so finishing also skips the alpha scan. That decision uses
+existing paper bounds without another image allocation or pixel pass. Shared-buffer packaging and
+the encoder can allocate additional protocol buffers. The screen retains one encoded image and
+releases replaced Kitty uploads. Session render results retain shared bitmap buffers, but do not
+retain protocol objects.
 
 This output bound does not limit source decoding. Existing file and non-file image guards remain in
 force. Native PDF views render directly into a viewport-sized buffer or a bounded Kitty scroll band,

@@ -12,6 +12,14 @@ use crate::viewer::image_render::{BitmapFrame, GraphicsCapabilities, ImageConfig
 use crate::viewer::paged::PagedRender;
 use crate::viewer::profile::PdfTimer;
 
+/// A renderer may skip inspection only when its output contract guarantees
+/// every stored alpha byte is 255. RGBA storage alone provides no guarantee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opacity {
+    Unknown,
+    KnownOpaque,
+}
+
 pub(crate) fn render_bitmap(
     prep: &PreparedImage,
     config: ImageConfig,
@@ -39,7 +47,13 @@ pub(crate) fn render_bitmap(
     let (cw, ch) = graphics.cell_pixels(term.cell_h_over_w);
     let (w, h) = bounded_pixels(viewport_cols, viewport_rows, cw, ch);
     let resized = resize_viewport(&prep.source, roi, (w, h));
-    Some(finish_bitmap(resized, config, view, protocol))
+    Some(finish_bitmap(
+        resized,
+        config,
+        view,
+        protocol,
+        Opacity::Unknown,
+    ))
 }
 
 /// Finish already-sized pixels without cropping or resizing them again.
@@ -48,11 +62,15 @@ pub(crate) fn finish_bitmap(
     config: ImageConfig,
     view: ZoomedView,
     protocol: crate::viewer::image_render::ImageMode,
+    opacity: Opacity,
 ) -> PagedRender {
     let (effective_cols, effective_rows) = view.effective();
     let (viewport_cols, viewport_rows) = view.viewport();
     let (w, h) = pixels.dimensions();
-    let rgba = finish_viewport(pixels, config);
+    let rgba = match opacity {
+        Opacity::KnownOpaque => finish_pixels(pixels, config, true),
+        Opacity::Unknown => finish_viewport(pixels, config),
+    };
     PagedRender {
         lines: Vec::new(),
         bitmap: Some(BitmapFrame {
@@ -116,6 +134,10 @@ fn finish_viewport(resized: DynamicImage, config: ImageConfig) -> RgbaImage {
         }
         _ => false,
     };
+    finish_pixels(resized, config, opaque)
+}
+
+fn finish_pixels(resized: DynamicImage, config: ImageConfig, opaque: bool) -> RgbaImage {
     let mut rgba = if opaque {
         // Backgrounds cannot affect opaque pixels. Consume the RGBA
         // buffer directly, or expand RGB once to the protocol format.

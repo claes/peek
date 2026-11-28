@@ -5,6 +5,7 @@ use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, RgbaImage};
 use pdfium_render::prelude::*;
 
+use crate::types::image::native_render::Opacity;
 use crate::viewer::image_render::zoom::ZoomedView;
 
 pub(super) const REFERENCE_WIDTH: u32 = 4096;
@@ -16,6 +17,11 @@ pub(super) fn reference_size(dimensions: (f64, f64)) -> (u32, u32) {
             .round()
             .max(1.0) as u32,
     )
+}
+
+pub(super) struct PdfRaster {
+    pub pixels: DynamicImage,
+    pub opacity: Opacity,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,7 +107,7 @@ impl PdfViewport {
         )
     }
 
-    pub fn render(self, page: &PdfPage<'_>) -> Result<DynamicImage> {
+    pub fn render(self, page: &PdfPage<'_>) -> Result<PdfRaster> {
         self.validate()?;
         let (w, h) = self.size;
         let bytes = (w as usize)
@@ -138,7 +144,19 @@ impl PdfViewport {
         // Pdfium writes RGBA through its reverse-byte-order flag. Dropping
         // the borrowing bitmap lets the image reuse that buffer without a copy.
         let image = RgbaImage::from_raw(w, h, pixels).context("invalid PDF viewport buffer")?;
-        Ok(DynamicImage::ImageRgba8(image))
+        // BGRA compositing uses dest + src - dest*src/255, which preserves
+        // an alpha of 255. Group and mask intermediates composite back onto
+        // this paper. Clearing stays off; pixels outside paper stay unknown.
+        // See Pdfium's core/fxge/dib/cfx_scanlinecompositor.cpp, AlphaUnion().
+        let opacity = if (left, top, right, bottom) == (0, 0, w, h) {
+            Opacity::KnownOpaque
+        } else {
+            Opacity::Unknown
+        };
+        Ok(PdfRaster {
+            pixels: DynamicImage::ImageRgba8(image),
+            opacity,
+        })
     }
 }
 

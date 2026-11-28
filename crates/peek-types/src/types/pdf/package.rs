@@ -167,7 +167,7 @@ impl Doc {
         &self,
         idx: usize,
         viewport: super::viewport::PdfViewport,
-    ) -> Result<DynamicImage> {
+    ) -> Result<super::viewport::PdfRaster> {
         let _timing = crate::viewer::profile::PdfTimer::start("rasterize_viewport");
         let pages = self.inner.document.pages();
         let page = pages
@@ -673,6 +673,10 @@ pub(super) mod render_tests {
         doc
     }
 
+    pub fn assert_opacity_contract() {
+        super::super::opacity_tests::assert_rendering(pdfium().expect("Pdfium"));
+    }
+
     /// Compare the matrix viewport against Pdfium's independent full-page
     /// renderer, including intrinsic rotation, CropBoxes, and annotations.
     pub fn assert_direct_regions() {
@@ -763,7 +767,7 @@ pub(super) mod render_tests {
                         offset: (-(x as f32), -(y as f32)),
                         page_size: (fw as f32, fh as f32),
                     };
-                    let direct = viewport.render(&page).expect("direct").into_rgba8();
+                    let direct = viewport.render(&page).expect("direct").pixels.into_rgba8();
                     let expected = image::imageops::crop_imm(&full, x, y, w, h).to_image();
                     assert!(
                         direct.as_raw() == expected.as_raw(),
@@ -778,6 +782,7 @@ pub(super) mod render_tests {
                 }
                 .render(&page)
                 .expect("padded")
+                .pixels
                 .into_rgba8();
                 assert_eq!(padded.get_pixel(0, 0).0, [0, 0, 0, 0]);
                 assert_eq!(padded.get_pixel(fw + 25, fh + 33).0, [0, 0, 0, 0]);

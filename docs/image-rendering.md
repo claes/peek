@@ -37,12 +37,12 @@ bytes per pixel for both formats. Larger regions and other pixel formats retain 
 path. The copy can include the whole source when the whole image is visible, but it never includes
 pixels outside the selected source region.
 
-RGB output is opaque by construction. For RGBA output, peek checks the alpha values in the resized
-viewport. Fully opaque output skips background analysis and compositing. RGBA storage alone does not
-establish opacity. Transparent output retains the existing background-selection and blending path.
-Finishing consumes owned buffers, so opaque RGBA pixels do not need an intermediate RGB buffer or a
-replacement RGBA allocation. Final shared-buffer packaging and protocol encoding still have their
-own allocations.
+RGB output is opaque by construction. For RGBA output without a renderer guarantee, peek checks the
+alpha values in the resized viewport. Fully opaque output skips background analysis and compositing.
+RGBA storage alone does not establish opacity. Transparent output retains the existing
+background-selection and blending path. Finishing consumes owned buffers, so opaque RGBA pixels do
+not need an intermediate RGB buffer or a replacement RGBA allocation. Final shared-buffer packaging
+and protocol encoding still have their own allocations.
 
 The `truecolor` mode also skips the identity color-processing pass. Grayscale and reduced palettes
 still use the shared color policy. Lanczos3, source geometry, zoom, pan, margins, and output pixel
@@ -63,6 +63,20 @@ rendering skips whole-page rasterization, crop copies, and Lanczos resizing. Tex
 can differ from the previous output rendered at a higher resolution because Pdfium rasterizes at
 display resolution. Clipping bounds the destination bitmap, but Pdfium can still parse off-screen
 content or decode an entire embedded image.
+
+When the white-paper rectangle covers the entire PDF bitmap, the rasterizer marks the output as
+known opaque. This uses the existing clipped paper bounds and four integer comparisons. It does not
+inspect page objects or scan pixels. Clearing remains off during rendering. Pdfium composites page
+content and transparency intermediates over the paper, preserving its full alpha. The finishing step
+then skips alpha inspection. Exposed margins and other uncertain output retain inspection and
+background composition.
+
+Pdfium's
+[pixel compositor](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fxge/dib/cfx_scanlinecompositor.cpp)
+uses `dest + src - dest * src / 255` to combine alpha, which keeps an opaque destination opaque. The
+rendering tests exercise all 16 PDF blend modes, alpha and luminosity masks, masked images, text,
+annotations, and isolated and knockout groups. They verify alpha bytes, fractional paper edges, and
+agreement with the inspected finishing path.
 
 Kitty vertical scrolling can retain a band of up to two screen heights. Bands keep the original
 viewport scale and stay within 4096 pixels per axis, 297 source rows, and 8 MiB of pixel data.

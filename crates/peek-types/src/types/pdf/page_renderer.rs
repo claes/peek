@@ -111,10 +111,11 @@ impl PdfPageRenderer {
             ..config
         };
         let mut render = finish_bitmap(
-            pixels,
+            pixels.pixels,
             config,
             view,
             args.graphics.resolve(config.mode, args.style_mode),
+            pixels.opacity,
         );
         if let Some(band_rows) = band_rows
             && let Some(bitmap) = &mut render.bitmap
@@ -920,6 +921,7 @@ mod tests {
         let Some(doc) = fixture_doc() else { return };
         let scale_fixture = package::render_tests::assert_source_scale();
         package::render_tests::assert_direct_regions();
+        package::render_tests::assert_opacity_contract();
         assert_band_scrolling(scale_fixture.clone());
         assert_backgrounds_and_colors(scale_fixture.clone());
         assert_viewport_content_scale(scale_fixture);
