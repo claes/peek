@@ -110,3 +110,7 @@ combinators
 [Rr]asteri[sz]ers?
 Sixel
 tmux
+
+SGR
+roff
+overstrikes?

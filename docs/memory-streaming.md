@@ -234,3 +234,13 @@ the shared immutable font database. Metadata-only SVG analysis does not rasteriz
 Safe translation animations retain one parsed, shaped SVG tree rather than parsing each frame again.
 The existing SVG input and parser guards still apply. Parsed-tree memory is separate from the pixel
 cache budget. Unsupported scene structures use the general renderer.
+
+## Styled text checkpoints
+
+The `--sgr` view streams through `LineSource::open_transformed`. It retains at most 4097 small
+parser-state checkpoints, not a whole-document parse or a styled-line cache. Parser control-sequence
+buffers are capped at 128 bytes. A visible window or search scan decodes one logical line at a time.
+Legacy overstrike normalization needs a grapheme buffer for that line. As with ordinary line
+viewing, an exceptionally long logical line can require memory proportional to its length. Stdin
+still uses the existing in-memory input source. This feature adds no temporary files or whole-file
+copies.
