@@ -222,6 +222,7 @@ pub(super) fn find_attr_value(tag: &str, name: &str) -> Option<String> {
 /// Substitute every per-frame placeholder. Result is a complete SVG
 /// document ready to feed to resvg.
 pub fn render_frame(model: &AnimatedSvg, frame_idx: usize) -> String {
+    let _timing = crate::viewer::profile::PdfTimer::start("svg_marker");
     let frame = &model.frames[frame_idx % model.frames.len()];
     let mut out = model.marked.clone();
     for (i, target) in frame.targets.iter().enumerate() {

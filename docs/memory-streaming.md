@@ -210,3 +210,17 @@ still hold shared buffers. These are limits on retained cache payloads, not proc
 Metadata, the original PDF bytes, Pdfium allocations, image padding, temporary processing buffers,
 and protocol encoding need additional memory. Nested documents have separate cache budgets.
 Positioned overlay words retain their existing single-page cache.
+
+### SVG animation caches
+
+Each SVG animation retains at most 64 cached frames within a shared 128 MiB pixel budget. The budget
+counts native viewport RGBA payloads, source rasters, and glyph composited intermediates. Native
+mode retains only its current source raster in addition to finished frames. Least recently used
+frames are evicted as needed. An oversized frame can render without remaining cached. Eviction
+releases cache ownership, while the active session and screen can still hold shared pixel buffers.
+Temporary rasterization, parsed SVG trees, fonts, and protocol encoding require additional memory.
+Native output and native SVG rasters cap each axis at 4096 pixels.
+
+The shared font fallback cache retains up to 256 requests, including unsuccessful searches. Each key
+has a character and at most 32 font IDs. Longer requests bypass caching, and decisions apply only to
+the shared immutable font database. Metadata-only SVG analysis does not rasterize.

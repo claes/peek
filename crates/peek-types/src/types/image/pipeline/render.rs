@@ -823,22 +823,22 @@ pub fn prepare_svg(
     config: &ImageConfig,
     term: TermSize,
     zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
 ) -> Result<PreparedImage> {
-    let (svg_w, svg_h) = super::svg::svg_dimensions(source)?;
-    prepare_svg_inner(
-        |w, h| super::svg::rasterize_svg(source, w, h),
-        svg_w,
-        svg_h,
+    let tree = super::svg::load_svg(source)?;
+    let size = tree.size();
+    prepare_svg_tree(
+        &tree,
+        size.width().max(1.0) as u32,
+        size.height().max(1.0) as u32,
         config,
         term,
         zoom_bucket,
+        native_cells,
     )
 }
 
-/// Like [`prepare_svg`] but rasterizes from in-memory SVG bytes — used by
-/// the SVG animation pipeline, which mints a fresh document per frame.
-/// The caller supplies the SVG's intrinsic pixel dimensions (typically
-/// computed once at decode time via `svg::svg_dimensions`).
+/// Rasterize one animation frame at glyph or actual terminal pixel resolution.
 pub fn prepare_svg_bytes(
     bytes: &[u8],
     svg_w: u32,
@@ -846,14 +846,30 @@ pub fn prepare_svg_bytes(
     config: &ImageConfig,
     term: TermSize,
     zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
+) -> Result<PreparedImage> {
+    let tree = super::svg::parse_svg_bytes(bytes)?;
+    prepare_svg_tree(&tree, svg_w, svg_h, config, term, zoom_bucket, native_cells)
+}
+
+/// Reuse a validated first-frame tree without reparsing or reshaping its text.
+pub(crate) fn prepare_svg_tree(
+    tree: &resvg::usvg::Tree,
+    svg_w: u32,
+    svg_h: u32,
+    config: &ImageConfig,
+    term: TermSize,
+    zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
 ) -> Result<PreparedImage> {
     prepare_svg_inner(
-        |w, h| super::svg::rasterize_svg_bytes(bytes, w, h),
+        |w, h| super::svg::rasterize_tree(tree, w, h),
         svg_w,
         svg_h,
         config,
         term,
         zoom_bucket,
+        native_cells,
     )
 }
 
@@ -864,6 +880,7 @@ fn prepare_svg_inner(
     config: &ImageConfig,
     term: TermSize,
     zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
 ) -> Result<PreparedImage> {
     let margin = config.margin;
     let padded_w = svg_w + margin * 2;
@@ -883,8 +900,20 @@ fn prepare_svg_inner(
     // multi-GB pixmaps. Past the cap zoom still works, the crop just
     // upscales instead of re-rasterising sharper.
     let (original_base_w, original_base_h) = config.rotation.dimensions((base_px_w, base_px_h));
-    let px_w = cap_raster_axis(original_base_w, bucket);
-    let px_h = cap_raster_axis(original_base_h, bucket);
+    let (px_w, px_h) = if let Some((cw, ch)) = native_cells.filter(|_| config.mode.is_native()) {
+        let dimensions = crate::types::image::native_render::bounded_pixels(
+            cols.saturating_mul(bucket),
+            rows.saturating_mul(bucket),
+            cw,
+            ch,
+        );
+        config.rotation.dimensions(dimensions)
+    } else {
+        (
+            cap_raster_axis(original_base_w, bucket),
+            cap_raster_axis(original_base_h, bucket),
+        )
+    };
     let scale_x = px_w as f64 / padded_w as f64;
     let scale_y = px_h as f64 / padded_h as f64;
     let target_margin_x = (margin as f64 * scale_x).round() as u32;
@@ -893,16 +922,20 @@ fn prepare_svg_inner(
     let inner_h = px_h.saturating_sub(target_margin_y * 2).max(1);
 
     let inner = rasterize(inner_w, inner_h)?;
-    let mut canvas = image::RgbaImage::new(px_w, px_h);
-    let offset_x = (px_w - inner_w) / 2;
-    let offset_y = (px_h - inner_h) / 2;
-    image::imageops::overlay(
-        &mut canvas,
-        &inner.to_rgba8(),
-        offset_x as i64,
-        offset_y as i64,
-    );
-    let pre_composite = DynamicImage::ImageRgba8(canvas);
+    let pre_composite = if margin == 0 {
+        inner
+    } else {
+        let mut canvas = image::RgbaImage::new(px_w, px_h);
+        let offset_x = (px_w - inner_w) / 2;
+        let offset_y = (px_h - inner_h) / 2;
+        image::imageops::overlay(
+            &mut canvas,
+            &inner.to_rgba8(),
+            offset_x as i64,
+            offset_y as i64,
+        );
+        DynamicImage::ImageRgba8(canvas)
+    };
 
     // `composited` drives the zoom = 1 fast path so it must stay at
     // base dims. When the source bitmap is bucket-upscaled, resize it
@@ -939,6 +972,43 @@ fn prepare_svg_inner(
 mod tests {
     use super::*;
     use crate::viewer::cell_size;
+
+    #[test]
+    fn svg_native_raster_matches_terminal_pixels_and_rotation() {
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="red"/></svg>"#;
+        let term = cell_size::term_size(80, 40);
+        let mut config = ImageConfig {
+            rotation: Default::default(),
+            mode: ImageMode::Kitty,
+            width: 0,
+            background: Background::White,
+            margin: 0,
+            style_mode: StyleMode::TrueColor,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        };
+        for rotation in [
+            crate::viewer::image_render::Rotation::Deg0,
+            crate::viewer::image_render::Rotation::Deg90,
+        ] {
+            config.rotation = rotation;
+            for cells in [(10, 20), (100, 200)] {
+                let prep =
+                    prepare_svg_bytes(bytes, 100, 50, &config, term, 1, Some(cells)).unwrap();
+                let expected = crate::types::image::native_render::bounded_pixels(
+                    prep.cols, prep.rows, cells.0, cells.1,
+                );
+                assert_eq!(rotation.dimensions(prep.source.dimensions()), expected);
+                assert!(prep.composited.is_none());
+                assert!(prep.source.width() <= 4096 && prep.source.height() <= 4096);
+            }
+        }
+        config.mode = ImageMode::Full;
+        let glyphs = prepare_svg_bytes(bytes, 100, 50, &config, term, 1, None).unwrap();
+        let with_cells =
+            prepare_svg_bytes(bytes, 100, 50, &config, term, 1, Some((10, 20))).unwrap();
+        assert_eq!(glyphs.source.as_bytes(), with_cells.source.as_bytes());
+    }
 
     #[test]
     fn native_preparation_shares_unpadded_pixels() {

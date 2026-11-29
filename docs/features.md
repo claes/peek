@@ -815,8 +815,11 @@ steps:
    timing gets about 30 interpolated frames per second.
 3. `SvgAnimationMode` rasterizes each frame on demand from an SVG patched for that frame.
 
-A bounded LRU (least recently used) cache holds 64 entries, keyed by
-`(frame, grid_cols, grid_rows)`. After the first loop, a full second loop costs nothing.
+A least recently used (LRU) cache holds up to 64 frames within a 128 MiB pixel budget. Native frames
+retain finished viewport pixels, while glyph frames retain raster intermediates. Keys account for
+viewport geometry, terminal cell pixels, fit, rotation, zoom, pan, background, color mode, and
+protocol. Native cache hits skip pixel preparation, but still need encoding and terminal output when
+switching images. The current native source also shares the byte budget.
 
 Phase 1 covers what files in the style of termsvg and asciinema-svg use: `transform` with
 `translateX`, `translateY`, or `translate` under `steps()` or `linear` timing.

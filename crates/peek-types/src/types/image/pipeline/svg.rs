@@ -3,7 +3,8 @@
 //! calls `render::prepare_svg`); these helpers are the resvg-backed
 //! primitives behind that pipeline.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 use image::DynamicImage;
@@ -18,6 +19,7 @@ fn font_db() -> Arc<fontdb::Database> {
     static FONTDB: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
     FONTDB
         .get_or_init(|| {
+            let _timing = crate::viewer::profile::PdfTimer::start("svg_font_database");
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
             Arc::new(db)
@@ -25,35 +27,83 @@ fn font_db() -> Arc<fontdb::Database> {
         .clone()
 }
 
-fn usvg_options() -> resvg::usvg::Options<'static> {
-    resvg::usvg::Options {
-        fontdb: font_db(),
-        ..Default::default()
+type FallbackEntry = ((char, Vec<fontdb::ID>), Option<fontdb::ID>);
+
+#[derive(Default)]
+struct FallbackCache {
+    entries: VecDeque<FallbackEntry>,
+}
+
+impl FallbackCache {
+    fn resolve(
+        &mut self,
+        c: char,
+        excluded: &[fontdb::ID],
+        resolve: impl FnOnce() -> Option<fontdb::ID>,
+    ) -> Option<fontdb::ID> {
+        if excluded.len() > 32 {
+            return resolve();
+        }
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|((ch, fonts), _)| *ch == c && fonts == excluded)
+        {
+            let entry = self.entries.remove(pos).expect("matching font request");
+            let result = entry.1;
+            self.entries.push_back(entry);
+            return result;
+        }
+        let _timing = crate::viewer::profile::PdfTimer::start("svg_font_fallback");
+        let result = resolve();
+        if self.entries.len() == 256 {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(((c, excluded.to_vec()), result));
+        result
     }
 }
 
-/// Get the intrinsic dimensions of an SVG source.
-pub fn svg_dimensions(source: &InputSource) -> Result<(u32, u32)> {
-    let tree = load_svg(source)?;
-    let size = tree.size();
-    Ok((size.width().max(1.0) as u32, size.height().max(1.0) as u32))
-}
-
-/// Rasterize an SVG source to a bitmap at the given pixel dimensions.
-pub fn rasterize_svg(source: &InputSource, width: u32, height: u32) -> Result<DynamicImage> {
-    let tree = load_svg(source)?;
-    rasterize_tree(&tree, width, height)
+fn usvg_options() -> resvg::usvg::Options<'static> {
+    static FALLBACK: OnceLock<Mutex<FallbackCache>> = OnceLock::new();
+    let fonts = font_db();
+    let shared_fonts = Arc::clone(&fonts);
+    let delegate = resvg::usvg::FontResolver::default_fallback_selector();
+    let resolver = resvg::usvg::FontResolver {
+        select_fallback: Box::new(move |c, excluded, db| {
+            // IDs are stable only within this immutable, process-wide database.
+            // Preserve the default resolver for any parser-owned database.
+            if !Arc::ptr_eq(db, &shared_fonts) {
+                return delegate(c, excluded, db);
+            }
+            FALLBACK
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .resolve(c, excluded, || delegate(c, excluded, db))
+        }),
+        ..Default::default()
+    };
+    resvg::usvg::Options {
+        fontdb: fonts,
+        font_resolver: resolver,
+        ..Default::default()
+    }
 }
 
 /// Rasterize an in-memory SVG document to a bitmap. Used by the animation
 /// path, which generates a fresh SVG per frame and feeds it directly.
 pub fn rasterize_svg_bytes(bytes: &[u8], width: u32, height: u32) -> Result<DynamicImage> {
-    let tree =
-        resvg::usvg::Tree::from_data(bytes, &usvg_options()).context("failed to parse SVG")?;
+    let tree = parse_svg_bytes(bytes)?;
     rasterize_tree(&tree, width, height)
 }
 
-fn rasterize_tree(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Result<DynamicImage> {
+pub(crate) fn rasterize_tree(
+    tree: &resvg::usvg::Tree,
+    width: u32,
+    height: u32,
+) -> Result<DynamicImage> {
+    let _timing = crate::viewer::profile::PdfTimer::start("svg_rasterize");
     let mut pixmap =
         resvg::tiny_skia::Pixmap::new(width, height).context("failed to create pixmap")?;
 
@@ -65,18 +115,19 @@ fn rasterize_tree(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Result<D
     resvg::render(tree, transform, &mut pixmap.as_mut());
 
     // Convert premultiplied RGBA (tiny-skia) to straight RGBA (image crate)
-    let data = pixmap.data();
-    let mut rgba_buf = Vec::with_capacity((width * height * 4) as usize);
-    for chunk in data.chunks(4) {
-        let [pr, pg, pb, a] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+    let mut rgba_buf = pixmap.take();
+    for pixel in rgba_buf.as_chunks_mut::<4>().0 {
+        let [pr, pg, pb, a] = *pixel;
         if a == 0 {
-            rgba_buf.extend_from_slice(&[0, 0, 0, 0]);
-        } else {
+            *pixel = [0; 4];
+        } else if a != 255 {
             let af = a as f32 / 255.0;
-            rgba_buf.push((pr as f32 / af).min(255.0) as u8);
-            rgba_buf.push((pg as f32 / af).min(255.0) as u8);
-            rgba_buf.push((pb as f32 / af).min(255.0) as u8);
-            rgba_buf.push(a);
+            *pixel = [
+                (pr as f32 / af).min(255.0) as u8,
+                (pg as f32 / af).min(255.0) as u8,
+                (pb as f32 / af).min(255.0) as u8,
+                a,
+            ];
         }
     }
 
@@ -85,7 +136,7 @@ fn rasterize_tree(tree: &resvg::usvg::Tree, width: u32, height: u32) -> Result<D
     Ok(DynamicImage::ImageRgba8(img))
 }
 
-fn load_svg(source: &InputSource) -> Result<resvg::usvg::Tree> {
+pub(crate) fn load_svg(source: &InputSource) -> Result<resvg::usvg::Tree> {
     // usvg materializes the whole document into a parse tree — gate the
     // read like the other whole-document renders. The XML source view
     // still streams the full file.
@@ -95,7 +146,12 @@ fn load_svg(source: &InputSource) -> Result<resvg::usvg::Tree> {
             "gated by render cap above",
         ))
         .context("failed to read SVG")?;
-    resvg::usvg::Tree::from_data(&svg_data, &usvg_options()).context("failed to parse SVG")
+    parse_svg_bytes(&svg_data)
+}
+
+pub(crate) fn parse_svg_bytes(bytes: &[u8]) -> Result<resvg::usvg::Tree> {
+    let _timing = crate::viewer::profile::PdfTimer::start("svg_parse");
+    resvg::usvg::Tree::from_data(bytes, &usvg_options()).context("failed to parse SVG")
 }
 
 #[cfg(test)]
@@ -104,10 +160,45 @@ mod tests {
     use crate::viewer::modes::RENDER_MAX_BYTES;
 
     #[test]
+    fn fallback_cache_preserves_negative_results_and_exclusions() {
+        let mut cache = FallbackCache::default();
+        let id = fontdb::ID::dummy();
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            assert_eq!(
+                cache.resolve('x', &[id], || {
+                    calls.set(calls.get() + 1);
+                    None
+                }),
+                None
+            );
+            assert_eq!(
+                cache.resolve('x', &[], || {
+                    calls.set(calls.get() + 1);
+                    Some(id)
+                }),
+                Some(id)
+            );
+        }
+        assert_eq!(calls.get(), 2);
+        for _ in 0..2 {
+            cache.resolve('x', &[id; 33], || {
+                calls.set(calls.get() + 1);
+                None
+            });
+        }
+        assert_eq!(calls.get(), 4);
+        for c in 0x1000..0x1200 {
+            cache.resolve(char::from_u32(c).unwrap(), &[], || None);
+        }
+        assert_eq!(cache.entries.len(), 256);
+    }
+
+    #[test]
     fn over_cap_svg_refuses_before_reading() {
         let big = vec![b' '; (RENDER_MAX_BYTES + 1) as usize];
         let src = InputSource::memory(big, "huge.svg");
-        let err = svg_dimensions(&src).unwrap_err();
+        let err = load_svg(&src).unwrap_err();
         assert!(err.to_string().contains("render cap"), "got: {err}");
     }
 }

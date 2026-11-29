@@ -116,7 +116,7 @@ fuzz/               cargo-fuzz crate (excluded, nightly). `mise run fuzz`. Stabl
                     peek-detect/tests/fuzz_detect.rs.
 manual/             user manual (mdbook). `mise run manual` serves it on port 12620. Also embedded
                     in the binary; README.md = authoring rules for the in-app copy.
-scripts/            dev tooling. benchmark-pdf.py = Unix Kitty PDF navigation timings; capture-demos.sh = manual stills (freeze/tmux, `mise run demos`);
+scripts/            dev tooling. benchmark-pdf.py / benchmark-svg.py = Unix Kitty PDF and SVG animation timings; capture-demos.sh = manual stills (freeze/tmux, `mise run demos`);
                     fetch-pdfium.sh = Pdfium dylib + .pdfium/VERSION (`mise run pdfium`);
                     bump-version.sh = Cargo.toml/lock version math, prints new ver (`mise run bump`);
                     install-local.sh = release build + Pdfium into ~/.local/bin (`mise run install`).

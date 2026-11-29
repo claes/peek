@@ -6,7 +6,7 @@ use std::sync::Arc;
 use image::{DynamicImage, GenericImageView, RgbaImage};
 use peek_theme::StyleMode;
 
-use super::pipeline::render::{PreparedImage, composite_with_bg};
+use super::pipeline::render::PreparedImage;
 use crate::viewer::image_render::zoom::{PixelRoi, ZoomedView};
 use crate::viewer::image_render::{BitmapFrame, GraphicsCapabilities, ImageConfig, TermSize};
 use crate::viewer::paged::PagedRender;
@@ -159,12 +159,10 @@ fn finish_pixels(resized: DynamicImage, config: ImageConfig, opaque: bool) -> Rg
         let _timing = PdfTimer::start("viewport_rgba");
         resized.into_rgba8()
     } else {
-        let composited = {
-            let _timing = PdfTimer::start("viewport_composite");
-            composite_with_bg(resized, config.background)
-        };
-        let _timing = PdfTimer::start("viewport_rgba");
-        composited.into_rgba8()
+        let mut rgba = resized.into_rgba8();
+        let _timing = PdfTimer::start("viewport_composite");
+        composite_rgba(&mut rgba, config.background);
+        rgba
     };
     if config.style_mode != StyleMode::TrueColor {
         let _timing = PdfTimer::start("viewport_color");
@@ -174,6 +172,58 @@ fn finish_pixels(resized: DynamicImage, config: ImageConfig, opaque: bool) -> Rg
         }
     }
     rgba
+}
+
+/// Keep straight-alpha blending byte-compatible with the glyph pipeline while
+/// avoiding its RGBA → RGB → RGBA conversions and dynamic pixel access.
+fn composite_rgba(rgba: &mut RgbaImage, background: crate::viewer::image_render::Background) {
+    use crate::viewer::image_render::Background;
+    let solid = match background {
+        Background::Auto => {
+            let (mut luma, mut count) = (0.0, 0u64);
+            for &[r, g, b, a] in rgba.as_raw().as_chunks::<4>().0 {
+                if a >= 10 {
+                    luma += 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64;
+                    count += 1;
+                }
+            }
+            Some(if count == 0 || luma / (count as f64) < 128.0 {
+                [255; 3]
+            } else {
+                [0; 3]
+            })
+        }
+        Background::Black => Some([0; 3]),
+        Background::White => Some([255; 3]),
+        Background::Checkerboard => None,
+    };
+    let width = rgba.width() as usize;
+    for (i, pixel) in rgba.as_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let [r, g, b, a] = *pixel;
+        if a == 255 {
+            continue;
+        }
+        let bg = solid.unwrap_or_else(|| {
+            let shade = if ((i % width) / 8 + (i / width) / 8).is_multiple_of(2) {
+                204
+            } else {
+                102
+            };
+            [shade; 3]
+        });
+        if a == 0 {
+            *pixel = [bg[0], bg[1], bg[2], 255];
+        } else {
+            let alpha = a as f32 / 255.0;
+            let inv = 1.0 - alpha;
+            *pixel = [
+                (r as f32 * alpha + bg[0] as f32 * inv) as u8,
+                (g as f32 * alpha + bg[1] as f32 * inv) as u8,
+                (b as f32 * alpha + bg[2] as f32 * inv) as u8,
+                255,
+            ];
+        }
+    }
 }
 
 pub(crate) fn bounded_pixels(cols: u32, rows: u32, cw: u32, ch: u32) -> (u32, u32) {
@@ -191,6 +241,7 @@ mod tests {
     use peek_theme::StyleMode;
 
     use super::*;
+    use crate::types::image::pipeline::render::composite_with_bg;
     use crate::viewer::image_render::{Background, FitMode, ImageMode};
 
     fn config(background: Background, style_mode: StyleMode) -> ImageConfig {

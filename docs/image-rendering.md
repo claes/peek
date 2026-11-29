@@ -26,7 +26,10 @@ The default `--image-mode auto` selects the detected protocol. You can request `
 `iterm2`. An unavailable request produces a warning and falls back to `full`. Explicit glyph modes
 continue to work. The library's Kitty placeholders support at most 297 cells on each axis. Larger
 Kitty viewports produce a warning and fall back to glyphs. Native graphics do not change `--print`
-or redirected output.
+or redirected output. Native SVG preparation uses actual terminal cell pixels and reuses a parsed
+tree for the initial animation frame. Transparency finishing blends concrete RGBA buffers in place,
+avoiding intermediate RGB images. SVG animation caches retain finished viewport pixels within a 128
+MiB budget. See [SVG animation performance](svg-anim-perf.md) for measurements.
 
 Kitty uploads use lossless zlib compression when the terminal acknowledges both graphics and
 compression support. The compressed probe shares the existing bounded capability exchange. Missing

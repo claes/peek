@@ -444,19 +444,28 @@ The parser builds an `AnimatedSvg`, which has two parts:
 SVG for frame N that resvg can rasterize.
 
 `SvgAnimationMode` has the same controls as `AnimationMode`: play and pause, frame navigation, fit,
-and scroll. It rasterizes each frame lazily through `render::prepare_svg_bytes`. A bounded
-`VecDeque<(CacheKey, PreparedImage)>` of size 64 holds the recent composited frames, keyed by the
-frame index, grid, rotation, sampling mode, cell aspect, fit, margin, and zoom bucket. Cache hits
-reuse rasterized pixels while viewport preparation and protocol encoding still run. The mode clears
-the cache when you toggle the mode, background, or fit, because the prepared grid no longer matches.
+and scroll. Native SVGs rasterize at actual terminal cell pixel dimensions, including rotation and
+zoom, rather than resizing an assumed 8×16 cell grid. Glyph sampling keeps its existing grid. Static
+SVGs parse once per preparation. Native finishing blends RGBA buffers in place.
 
-Composition happens in `types::svg::compose::compose`. For an SVG, it first tries
-`svg_anim::try_parse`. If that finds a model, it pushes `SvgAnimationMode`. Otherwise, it falls back
-to a static `ImageRenderMode`. `--no-svg-anim` skips the parsing.
+The animation cache retains up to 64 frames and 128 MiB of pixel payloads. Native entries hold
+finished immutable viewport pixels. Glyph entries hold prepared source and composited buffers.
+Native output keeps one current source for pan and zoom, also counted in the byte budget. Native
+keys include frame, viewport, cell dimensions, aspect, width, margin, fit, rotation, zoom, pan,
+background, color mode, and resolved protocol. Cache hits reuse pixel buffers, while the screen
+continues to own encoding and upload cleanup. Settings invalidate or select different cache entries.
 
-For the memory profile, an analysis of the latency of the first loop, and options that aren't
-implemented yet, see [svg-anim-perf.md](svg-anim-perf.md). Phase 1 is the working baseline, and the
-performance doc is the queue of further work.
+`svg_anim::analyze_bytes` gathers structural metadata without rasterization. Composition uses the
+validated parser and retains its first-frame `usvg::Tree` for the first displayed frame, then drops
+that tree. Font fallback decisions use a process-wide 256-entry LRU, including unsuccessful
+searches, keyed by character and the complete excluded-font list. Lists longer than 32 fonts bypass
+the cache. Decisions are reused only for the immutable shared font database. The default resolver
+still chooses the font.
+
+Composition happens in `types::svg::compose::compose`. An animation model produces
+`SvgAnimationMode`. Unsupported animations fall back to a static `ImageRenderMode`. `--no-svg-anim`
+selects the static view. For benchmarks and remaining costs, see
+[SVG animation performance](svg-anim-perf.md).
 
 ### `ImageConfig` (`types/image/pipeline/mod.rs`)
 

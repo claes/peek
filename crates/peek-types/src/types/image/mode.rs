@@ -42,10 +42,16 @@ struct CacheKey {
     /// stays uniform across kinds so all the cache-miss / fast-path
     /// logic stays single-shape.
     zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
 }
 
 impl CacheKey {
-    fn build(config: &ImageConfig, term: TermSize, zoom_bucket: u32) -> Self {
+    fn build(
+        config: &ImageConfig,
+        term: TermSize,
+        zoom_bucket: u32,
+        native_cells: Option<(u32, u32)>,
+    ) -> Self {
         Self {
             rotation: config.rotation,
             term_cols: term.cols,
@@ -57,6 +63,7 @@ impl CacheKey {
             native: config.mode.is_native(),
             fit: config.fit,
             zoom_bucket,
+            native_cells,
         }
     }
 }
@@ -147,9 +154,13 @@ impl ImageRenderMode {
                         render::prepare_raster(&self.source, &config, term)?
                     }
                 }
-                ImageKind::Svg => {
-                    render::prepare_svg(&self.source, &config, term, key.zoom_bucket)?
-                }
+                ImageKind::Svg => render::prepare_svg(
+                    &self.source,
+                    &config,
+                    term,
+                    key.zoom_bucket,
+                    key.native_cells,
+                )?,
             };
             self.cache = Some(CachedFrame { key, prep });
         }
@@ -171,16 +182,14 @@ impl Mode for ImageRenderMode {
         // SVG rebuilds the source bitmap when zoom crosses an integer
         // bucket so the ROI crop has native detail; raster sources are
         // already native, so the bucket is pinned at 1 for them.
-        let mut zoom_bucket = match self.kind {
+        let zoom_bucket = match self.kind {
             ImageKind::Raster => 1,
             ImageKind::Svg => integer_bucket(self.view.zoom().factor()),
         };
         let config = self.view.render_config();
-        if config.mode.is_native() && matches!(self.kind, ImageKind::Svg) {
-            let (cw, ch) = self.view.graphics.cell_pixels(term.cell_h_over_w);
-            zoom_bucket = zoom_bucket.saturating_mul(cw.div_ceil(8).max(ch.div_ceil(16)));
-        }
-        let key = CacheKey::build(&config, term, zoom_bucket);
+        let native_cells = (config.mode.is_native() && matches!(self.kind, ImageKind::Svg))
+            .then(|| self.view.graphics.cell_pixels(term.cell_h_over_w));
+        let key = CacheKey::build(&config, term, zoom_bucket, native_cells);
         self.ensure_prepared(key, term)?;
         let prep = &self.cache.as_ref().expect("populated above").prep;
         Ok(self.view.render_prepared(prep, term))
@@ -286,7 +295,7 @@ mod rotation_tests {
         );
         mode.view.graphics.kitty = true;
         mode.cache = Some(CachedFrame {
-            key: CacheKey::build(&config, term, 1),
+            key: CacheKey::build(&config, term, 1, None),
             prep: render::prepare_shared(Arc::clone(&source), &config, term),
         });
         mode.view.pan.zoom = ZoomLevel::new(3.0);
@@ -308,7 +317,7 @@ mod rotation_tests {
             assert_eq!(mode.view.config.fit, FitMode::Contain);
             assert!(mode.view.pan.zoom.is_one());
             assert_eq!((mode.view.pan.scroll_x, mode.view.pan.scroll_y), (0, 0));
-            let key = CacheKey::build(&mode.view.render_config(), term, 1);
+            let key = CacheKey::build(&mode.view.render_config(), term, 1, None);
             mode.ensure_prepared(key, term)
                 .expect("rotation must not reopen the missing source file");
             assert!(Arc::ptr_eq(

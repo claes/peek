@@ -310,6 +310,18 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.color_quant]
 opt-level = 2
+# SVG text parsing and shaping dominate complex animation frames. These
+# dependencies need the same optimization as rasterization in debug builds.
+[profile.dev.package.usvg]
+opt-level = 2
+[profile.dev.package.fontdb]
+opt-level = 2
+[profile.dev.package.harfrust]
+opt-level = 2
+[profile.dev.package.skrifa]
+opt-level = 2
+[profile.dev.package.ttf-parser]
+opt-level = 2
 [profile.dev.package.resvg]
 opt-level = 2
 [profile.dev.package.tiny-skia]
