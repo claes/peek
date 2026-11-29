@@ -172,17 +172,18 @@ construction.
 ## Native graphics buffers
 
 Native rendering crops a visible source region and resizes it to terminal pixel dimensions. A
-4096-pixel maximum axis bounds the RGBA output to 64 MiB. RGB8 and RGBA8 preparation can also
-allocate a temporary contiguous crop of up to 64 MiB of visible source pixels. Larger regions and
-other formats use a borrowed view instead. The resizing step can allocate additional intermediate
-buffers. Opaque RGBA finishing reuses the resized buffer. PDF rasters whose white paper covers the
-entire output carry an opacity guarantee, so finishing also skips the alpha scan. That decision uses
-existing paper bounds without another image allocation or pixel pass. Shared-buffer packaging and
-the encoder can allocate additional protocol buffers. Compressed Kitty uploads also allocate
-compressor state and a temporary compressed payload. The decoded pixel limit is enforced before
-compression and does not depend on the compressed size. The screen retains one encoded image and
-releases replaced Kitty uploads. Session render results retain shared bitmap buffers, but do not
-retain protocol objects.
+4096-pixel maximum axis bounds the RGBA output to 64 MiB. Preparation can also allocate a temporary
+contiguous region of up to 64 MiB of visible source pixels. RGB8 and RGBA8 sources copy directly.
+Other representations convert that region once to RGBA8 without copying the source-depth pixels
+first. Original source precision is retained. Larger regions use a borrowed view instead. The
+resizing step can allocate additional intermediate buffers. Opaque RGBA finishing reuses the resized
+buffer. PDF rasters whose white paper covers the entire output carry an opacity guarantee, so
+finishing also skips the alpha scan. That decision uses existing paper bounds without another image
+allocation or pixel pass. Shared-buffer packaging and the encoder can allocate additional protocol
+buffers. Compressed Kitty uploads also allocate compressor state and a temporary compressed payload.
+The decoded pixel limit is enforced before compression and does not depend on the compressed size.
+The screen retains one encoded image and releases replaced Kitty uploads. Session render results
+retain shared bitmap buffers, but do not retain protocol objects.
 
 Image rotation retains original source pixels and rotates only resized preparation or viewport
 buffers. Native rotation adds at most one output-sized pixel buffer. Quarter-turns swap logical axes

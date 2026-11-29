@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure SVG animation delivery to an emulated Kitty terminal on Unix.
+"""Measure SVG animation or static image delivery to an emulated Kitty terminal on Unix.
 
 The reader drains protocol bytes and can decode uploads, but does not display images.
 Run binaries sequentially without competing build workloads. Results are
@@ -28,7 +28,8 @@ import time
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", help="Debug peek executable")
-    parser.add_argument("svg", help="Animated SVG fixture")
+    parser.add_argument("svg", help="Animated SVG fixture, or static image with --first-frame-only")
+    parser.add_argument("--first-frame-only", action="store_true", help="Measure initial display without animation playback or navigation")
     parser.add_argument("--columns", type=int, default=100)
     parser.add_argument("--rows", type=int, default=40)
     parser.add_argument("--cell-width", type=int, default=10)
@@ -43,6 +44,8 @@ def main():
     args = parser.parse_args()
     if args.samples < 1 or args.timeout <= 0 or min(args.columns, args.rows, args.cell_width, args.cell_height) <= 0 or args.loop_frames < 0:
         parser.error("samples, dimensions, and timeout must be positive; loop-frames cannot be negative")
+    if args.first_frame_only and args.loop_frames:
+        parser.error("first-frame-only cannot be combined with loop-frames")
 
     master, slave = pty.openpty()
     # Fix the content area and pixel metrics for repeatable comparisons.
@@ -133,7 +136,7 @@ def main():
                     compression = b"\x1b_Gi=32;OK\x1b\\" if args.kitty_compression and b"i=32" in buffer else b""
                     os.write(master, b"\x1b_Gi=31;OK\x1b\\" + compression + b"\x1b[?1;2;4c" + f"\x1b[6;{args.cell_height};{args.cell_width}t".encode() + b"\x1b[0n")
                     capabilities_sent = True
-            raise TimeoutError("No Kitty SVG frame before timeout")
+            raise TimeoutError("No Kitty image frame before timeout")
 
         def step(key):
             started = time.monotonic()
@@ -152,17 +155,18 @@ def main():
                     for _ in range(args.loop_frames):
                         read_frame()
                     playback_loops.append(round((time.monotonic() - started) * 1000, 2))
-            os.write(master, b" ")
-            read_frame(pause_ack=True)
-            for key in (b"n", b"p", b"n"):
-                step(key)
             new, revisits, sizes = [], [], []
-            for _ in range(args.samples):
-                elapsed, size = step(b"n")
-                new.append(elapsed)
-                sizes.append(size)
-                for key in (b"p", b"n"):
-                    revisits.append(step(key)[0])
+            if not args.first_frame_only:
+                os.write(master, b" ")
+                read_frame(pause_ack=True)
+                for key in (b"n", b"p", b"n"):
+                    step(key)
+                for _ in range(args.samples):
+                    elapsed, size = step(b"n")
+                    new.append(elapsed)
+                    sizes.append(size)
+                    for key in (b"p", b"n"):
+                        revisits.append(step(key)[0])
             errors.seek(0)
             stages = {}
             for line in errors.read().decode(errors="replace").splitlines():
@@ -185,13 +189,14 @@ def main():
                 "cell_pixels": [args.cell_width, args.cell_height],
                 "playback_loops_ms": playback_loops,
                 "kitty_compression": args.kitty_compression,
+                "first_frame_only": args.first_frame_only,
                 "decoded_images": decoded_images,
                 "startup_ms": startup,
                 "peak_rss_kib": peak_rss_kib,
                 "forward_step_ms": new,
                 "cached_step_ms": revisits,
-                "new_median_ms": statistics.median(new),
-                "revisit_median_ms": statistics.median(revisits),
+                "new_median_ms": statistics.median(new) if new else None,
+                "revisit_median_ms": statistics.median(revisits) if revisits else None,
                 "frame_bytes": sizes,
                 "stages_ms": stages,
                 "stage_medians_ms": {key: statistics.median(values) for key, values in stages.items()},

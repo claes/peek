@@ -119,20 +119,24 @@ pub(crate) fn resize_oriented_viewport(
 fn resize_viewport(source: &DynamicImage, roi: PixelRoi, size: (u32, u32)) -> DynamicImage {
     let (w, h) = size;
     let filter = image::imageops::FilterType::Lanczos3;
-    if matches!(
-        source,
-        DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_)
-    ) && contiguous_roi_fits(roi)
-    {
-        let crop = {
-            let _timing = PdfTimer::start("viewport_copy");
-            source.crop_imm(roi.x, roi.y, roi.w, roi.h)
+    if contiguous_roi_fits(roi) {
+        let crop = match source {
+            DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => {
+                let _timing = PdfTimer::start("viewport_copy");
+                source.crop_imm(roi.x, roi.y, roi.w, roi.h)
+            }
+            _ => {
+                let _timing = PdfTimer::start("viewport_convert");
+                // DynamicImage's view yields RGBA8, as in the generic path
+                // below. Convert each visible pixel once rather than again
+                // for every filter sample. Retain the original source depth.
+                DynamicImage::ImageRgba8(source.view(roi.x, roi.y, roi.w, roi.h).to_image())
+            }
         };
         let _timing = PdfTimer::start("viewport_resize");
         return crop.resize_exact(w, h, filter);
     }
-    // Preserve conversion-before-filtering for higher-depth formats, and
-    // avoid large copies when a source region exceeds the temporary budget.
+    // Avoid a contiguous copy when the region exceeds the temporary budget.
     let _timing = PdfTimer::start("viewport_resize");
     let crop = source.view(roi.x, roi.y, roi.w, roi.h);
     DynamicImage::ImageRgba8(image::imageops::resize(&*crop, w, h, filter))
@@ -389,10 +393,19 @@ mod tests {
                     (x * 911 + y * 101) as u16,
                 ])
             })),
-            DynamicImage::ImageRgba16(transparent.to_rgba16()),
+            DynamicImage::ImageRgba16(image::ImageBuffer::from_fn(29, 23, |x, y| {
+                image::Rgba([
+                    ((x * 797 + y * 1393) % 65536) as u16,
+                    ((x * 1753 + y * 911) % 65536) as u16,
+                    ((x * 997 + y * 1777) % 65536) as u16,
+                    ((x * 1777 + y * 911) % 65536) as u16,
+                ])
+            })),
             DynamicImage::ImageRgb32F(rgba.to_rgb32f()),
             DynamicImage::ImageRgba32F(transparent.to_rgba32f()),
             DynamicImage::ImageLuma8(rgba.to_luma8()),
+            DynamicImage::ImageLuma16(rgba.to_luma16()),
+            DynamicImage::ImageLumaA8(transparent.to_luma_alpha8()),
             DynamicImage::ImageLumaA16(transparent.to_luma_alpha16()),
         ];
         let rois = [
@@ -416,6 +429,7 @@ mod tests {
             },
         ];
         for source in sources {
+            let original = source.as_bytes().to_vec();
             for roi in rois {
                 for size in [(9, 7), (31, 25), (roi.w, roi.h)] {
                     let reference = reference_resize(&source, roi, size);
@@ -454,6 +468,11 @@ mod tests {
                     }
                 }
             }
+            assert_eq!(
+                source.as_bytes(),
+                original,
+                "source precision must be retained"
+            );
         }
     }
 
@@ -531,32 +550,38 @@ mod tests {
         let source = DynamicImage::ImageRgb8(image::RgbImage::from_fn(70, 50, |x, y| {
             image::Rgb([x as u8 * 3, y as u8 * 5, 77])
         }));
-        for rotation in [
-            Rotation::Deg0,
-            Rotation::Deg90,
-            Rotation::Deg180,
-            Rotation::Deg270,
+        for source in [
+            source.clone(),
+            DynamicImage::ImageRgb16(source.to_rgb16()),
+            DynamicImage::ImageRgba16(source.to_rgba16()),
         ] {
-            let full = super::super::pipeline::render::rotate_pixels(source.clone(), rotation);
-            for roi in [
-                PixelRoi {
-                    x: 0,
-                    y: 0,
-                    w: 7,
-                    h: 9,
-                },
-                PixelRoi {
-                    x: 10,
-                    y: 17,
-                    w: 23,
-                    h: 19,
-                },
+            for rotation in [
+                Rotation::Deg0,
+                Rotation::Deg90,
+                Rotation::Deg180,
+                Rotation::Deg270,
             ] {
-                let expected = full.crop_imm(roi.x, roi.y, roi.w, roi.h);
-                let actual = resize_oriented_viewport(&source, rotation, roi, (roi.w, roi.h));
-                assert_eq!(actual.to_rgba8(), expected.to_rgba8(), "{rotation:?}");
-                let resized = resize_oriented_viewport(&source, rotation, roi, (12, 16));
-                assert_eq!((resized.width(), resized.height()), (12, 16));
+                let full = super::super::pipeline::render::rotate_pixels(source.clone(), rotation);
+                for roi in [
+                    PixelRoi {
+                        x: 0,
+                        y: 0,
+                        w: 7,
+                        h: 9,
+                    },
+                    PixelRoi {
+                        x: 10,
+                        y: 17,
+                        w: 23,
+                        h: 19,
+                    },
+                ] {
+                    let expected = full.crop_imm(roi.x, roi.y, roi.w, roi.h);
+                    let actual = resize_oriented_viewport(&source, rotation, roi, (roi.w, roi.h));
+                    assert_eq!(actual.to_rgba8(), expected.to_rgba8(), "{rotation:?}");
+                    let resized = resize_oriented_viewport(&source, rotation, roi, (12, 16));
+                    assert_eq!((resized.width(), resized.height()), (12, 16));
+                }
             }
         }
     }

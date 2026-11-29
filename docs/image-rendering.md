@@ -45,12 +45,17 @@ settings.
 
 ## Native viewport preparation
 
-RGB8 and RGBA8 sources use a contiguous copy of the visible source region before Lanczos3 resizing.
-This lets the image library use its concrete-buffer resize path rather than dispatching the source
-format for each filter sample. The temporary crop is limited to 64 MiB, using a conservative four
-bytes per pixel for both formats. Larger regions and other pixel formats retain the borrowed generic
-path. The copy can include the whole source when the whole image is visible, but it never includes
-pixels outside the selected source region.
+Native sources use a contiguous buffer of the visible source region before Lanczos3 resizing. RGB8
+and RGBA8 sources copy their pixels directly. Other representations, including 16-bit, grayscale,
+and floating-point pixels, convert the visible region once to RGBA8. This preserves the generic
+path's conversion-before-filtering behavior while avoiding repeated conversion for each filter
+sample. Original source pixels retain their precision for later views and extraction.
+
+The temporary region is limited to 64 MiB, using a conservative four bytes per pixel. Larger regions
+retain the borrowed generic path. The buffer can include the whole source when the whole image is
+visible, but it never includes pixels outside the selected source region. Conversion creates only
+the RGBA8 region, without an additional copy at the source bit depth. This shared preparation
+applies across file formats and terminal graphics protocols.
 
 RGB output is opaque by construction. For RGBA output without a renderer guarantee, peek checks the
 alpha values in the resized viewport. Fully opaque output skips background analysis and compositing.
@@ -63,6 +68,51 @@ The `truecolor` mode also skips the identity color-processing pass. Grayscale an
 still use the shared color policy. Lanczos3, source geometry, zoom, pan, margins, and output pixel
 limits remain unchanged. Tests compare output bytes with the previous preparation algorithm across
 pixel formats, backgrounds, and color modes.
+
+For first-display measurements of static images, use the existing Unix Kitty harness:
+
+```sh
+python3 scripts/benchmark-svg.py target/debug/peek test-images/heron-10bit.avif \
+  --first-frame-only --columns 100 --rows 40 --kitty-compression
+```
+
+Despite the script name, `--first-frame-only` accepts static image fixtures and skips animation
+controls. The JSON reports startup and pipeline timings. Navigation timings are empty with null
+medians in this mode. Use `--decode-images` to verify uploaded RGBA pixels, or `--pdfium-lib` to
+select a compatible local library directory. The `viewport_convert` stage measures conversion of the
+visible region, separately from `viewport_resize`. Run debug binaries sequentially without competing
+builds. The harness drains terminal bytes without displaying images, so delivery timings do not
+measure visible presentation.
+
+### High-depth image measurements
+
+Local measurements on 2026-11-29 used debug binaries, a 100×40-cell content area, 10×20-pixel cells,
+truecolor, and Kitty compression. Three before/after pairs per fixture alternated binary order. The
+harness decoded each upload and checked its RGBA hash. All 18 uploads matched the corresponding
+baseline fixture. The first-display medians include this upload validation.
+
+| Fixture            | Before | After  |
+| ------------------ | ------ | ------ |
+| `heron.jpg`        | 4.07 s | 3.51 s |
+| `heron.avif`       | 3.16 s | 3.25 s |
+| `heron-10bit.avif` | 9.15 s | 4.53 s |
+
+For the 10-bit AVIF, the median conversion-plus-resize time fell from 5.92 seconds to 0.81 seconds,
+about 7.3 times faster. The new conversion stage took about 207 ms, separately from resizing.
+Complete first display improved by about two times. The 8-bit paths retain their existing
+preparation code. Their varying measurements illustrate system and terminal-delivery timing noise,
+so the JPEG difference is not attributed to this change. These measurements describe this local
+debug workload. Release performance and other systems need separate measurement.
+
+The decoded AVIF is 1500×1200 RGB16. Its temporary RGBA8 region occupies about 6.87 MiB when the
+whole image is visible. Median process peak resident memory increased from about 66.4 MiB to 72.9
+MiB. Source decoding, resizing intermediates, and protocol encoding add memory outside the 64 MiB
+temporary-region budget. Zoomed views convert only the selected source region.
+
+A separate single comparison at 2× zoom reduced conversion-plus-resize time from 5.35 seconds to
+0.58 seconds. Delivery of that zoomed frame fell from 10.05 seconds to 5.48 seconds. Initial and
+zoomed upload hashes matched the baseline. These single samples illustrate the cropped path, with
+the same terminal-delivery and system-variation limits as the first-display measurements.
 
 ## Quarter-turn rotation
 
