@@ -177,13 +177,15 @@ contiguous region of up to 64 MiB of visible source pixels. RGB8 and RGBA8 sourc
 Other representations convert that region once to RGBA8 without copying the source-depth pixels
 first. Original source precision is retained. Larger regions use a borrowed view instead. The
 resizing step can allocate additional intermediate buffers. Opaque RGBA finishing reuses the resized
-buffer. PDF rasters whose white paper covers the entire output carry an opacity guarantee, so
-finishing also skips the alpha scan. That decision uses existing paper bounds without another image
-allocation or pixel pass. Shared-buffer packaging and the encoder can allocate additional protocol
-buffers. Compressed Kitty uploads also allocate compressor state and a temporary compressed payload.
-The decoded pixel limit is enforced before compression and does not depend on the compressed size.
-The screen retains one encoded image and releases replaced Kitty uploads. Session render results
-retain shared bitmap buffers, but do not retain protocol objects.
+buffer. Native bitmap sources whose format has no alpha carry an opacity guarantee through resizing
+and rotation, so finishing skips the alpha scan without inspecting source pixels. PDF rasters whose
+white paper covers the entire output carry an opacity guarantee, so finishing also skips the alpha
+scan. That decision uses existing paper bounds without another image allocation or pixel pass.
+Shared-buffer packaging and the encoder can allocate additional protocol buffers. Compressed Kitty
+uploads also allocate compressor state and a temporary compressed payload. The decoded pixel limit
+is enforced before compression and does not depend on the compressed size. The screen retains one
+encoded image and releases replaced Kitty uploads. Session render results retain shared bitmap
+buffers, but do not retain protocol objects.
 
 Image rotation retains original source pixels and rotates only resized preparation or viewport
 buffers. Native rotation adds at most one output-sized pixel buffer. Quarter-turns swap logical axes

@@ -55,7 +55,12 @@ pub(crate) fn render_bitmap(
         config,
         view,
         protocol,
-        Opacity::Unknown,
+        if prep.source.color().has_alpha() {
+            Opacity::Unknown
+        } else {
+            // Resizing and quarter-turn rotation introduce no transparency.
+            Opacity::KnownOpaque
+        },
     ))
 }
 
@@ -448,7 +453,12 @@ mod tests {
                             StyleMode::Plain,
                         ] {
                             let config = config(background, style);
-                            let actual = finish_viewport(resized.clone(), config);
+                            let actual = if source.color().has_alpha() {
+                                finish_viewport(resized.clone(), config)
+                            } else {
+                                assert!(resized.to_rgba8().pixels().all(|pixel| pixel[3] == 255));
+                                finish_pixels(resized.clone(), config, true)
+                            };
                             let expected = reference_finish(reference.clone(), config);
                             assert_eq!(actual.dimensions(), expected.dimensions());
                             if let Some(index) = actual

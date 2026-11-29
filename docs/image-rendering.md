@@ -57,7 +57,9 @@ visible, but it never includes pixels outside the selected source region. Conver
 the RGBA8 region, without an additional copy at the source bit depth. This shared preparation
 applies across file formats and terminal graphics protocols.
 
-RGB output is opaque by construction. For RGBA output without a renderer guarantee, peek checks the
+RGB output is opaque by construction. Source formats without alpha also guarantee opaque output
+after resizing and quarter-turn rotation. Native bitmap rendering carries that guarantee to
+finishing without inspecting pixels. For RGBA output without a renderer guarantee, peek checks the
 alpha values in the resized viewport. Fully opaque output skips background analysis and compositing.
 RGBA storage alone does not establish opacity. Transparent output retains the existing
 background-selection and blending path. Finishing consumes owned buffers, so opaque RGBA pixels do
@@ -83,6 +85,25 @@ select a compatible local library directory. The `viewport_convert` stage measur
 visible region, separately from `viewport_resize`. Run debug binaries sequentially without competing
 builds. The harness drains terminal bytes without displaying images, so delivery timings do not
 measure visible presentation.
+
+### Opaque working-buffer choice
+
+An RGB8 working-buffer experiment used 25% less region storage but slowed preparation of the 10-bit
+AVIF in three paired debug runs: median viewport preparation rose from 1.23 to 1.98 seconds. The
+conversion loop was slower, and the current image resizing code uses four-channel floating-point
+intermediates even for RGB input. Three-channel input does not remove that intermediate work.
+
+Native preparation therefore retains the faster existing RGBA8 conversion and resizing path for
+high-depth sources. It uses the source format's opacity guarantee to skip the final alpha scan.
+Formats with alpha retain viewport inspection and compositing. Original precision, temporary-region
+limits, and protocol pixels remain unchanged.
+
+Three paired debug runs of the retained scan-avoidance change, using the harness configuration that
+follows, reduced median preparation from 840 to 734 ms for `heron-10bit.avif`, about 13%. Median
+first display fell from 4.00 to 3.89 seconds, about 3%. The removed opacity scan took a median 144
+ms in the baseline. Terminal delivery and system variation affect total timings. All ten
+first-display upload hashes matched across the paired runs and single monochrome and transparent
+fixture comparisons. This change does not reduce working-buffer storage.
 
 ### High-depth image measurements
 
