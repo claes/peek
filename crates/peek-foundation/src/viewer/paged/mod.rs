@@ -40,7 +40,7 @@ mod mode;
 mod text_mode;
 
 pub use mode::PagedImageMode;
-pub use text_mode::{PagedText, PagedTextReadMode};
+pub use text_mode::{PagedText, PagedTextReadMode, TextPage};
 
 /// Inputs that affect a single page's rendered output. Stored
 /// alongside the cached lines so the cache invalidates automatically

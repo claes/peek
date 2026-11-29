@@ -1,8 +1,8 @@
 # Images
 
-peek displays static images as pixels when your terminal supports Kitty, Sixel, or iTerm2 graphics.
-The default `auto` mode selects a protocol. Kitty uploads use lossless compression when your
-terminal confirms support. Other terminals use glyph art in 24-bit color.
+peek displays static and animated images as pixels when your terminal supports Kitty, Sixel, or
+iTerm2 graphics. The default `auto` mode selects a protocol. Kitty uploads use lossless compression
+when your terminal confirms support. Other terminals use glyph art in 24-bit color.
 
 ![A photo rendered as glyph-matched color art in the default mode](../img/image-render.webp)
 
@@ -50,7 +50,7 @@ To tune how many lines the `contour` mode draws, use `--edge-density`.
 Native graphics use the same fit, zoom, pan, margin, and background controls as glyph rendering. The
 selected color mode also applies to pixels, including grayscale and reduced palettes. `--print`,
 redirected output, plain mode, tmux, and GNU screen use glyph rendering. Animated GIF, WebP, and SVG
-playback also retain glyph rendering. Use `--image-mode full` to select glyph art.
+use the same graphics selection as static images. Use `--image-mode full` to select glyph art.
 
 <!-- peek-skip -->
 

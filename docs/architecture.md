@@ -445,10 +445,10 @@ SVG for frame N that resvg can rasterize.
 
 `SvgAnimationMode` has the same controls as `AnimationMode`: play and pause, frame navigation, fit,
 and scroll. It rasterizes each frame lazily through `render::prepare_svg_bytes`. A bounded
-`VecDeque<(CacheKey, PreparedImage)>` of size 64 holds the recent composited frames, keyed by
-`(frame_idx, cols, rows, margin, ascii, fit)`. Once the cache reaches a steady state, replaying the
-full loop costs nothing. The mode clears the cache when you toggle the mode, background, or fit,
-because the prepared grid no longer matches.
+`VecDeque<(CacheKey, PreparedImage)>` of size 64 holds the recent composited frames, keyed by the
+frame index, grid, rotation, sampling mode, cell aspect, fit, margin, and zoom bucket. Cache hits
+reuse rasterized pixels while viewport preparation and protocol encoding still run. The mode clears
+the cache when you toggle the mode, background, or fit, because the prepared grid no longer matches.
 
 Composition happens in `types::svg::compose::compose`. For an SVG, it first tries
 `svg_anim::try_parse`. If that finds a model, it pushes `SvgAnimationMode`. Otherwise, it falls back
@@ -514,7 +514,10 @@ when no padding is needed. See [Image rendering](image-rendering.md#pdf-page-pre
 and measurement instructions. Unsupported requests and encoding failures degrade to glyph rendering.
 Capability queries use the library's query generator and response parser over the input layer's
 bounded terminal exchange. This avoids leaving a background stdin reader after a detection timeout.
-Print output remains separate and never queries graphics capabilities.
+Print output remains separate and never queries graphics capabilities. `ImageView::prepare_term`
+synchronizes capabilities for static images, animations, and font specimens. EPUB cover-style
+chapters use the shared paged-image renderer. The text shell caches image resource identifiers, and
+the EPUB reader retains one decoded cover rather than caching pixels for every chapter.
 
 ## Image rendering pipeline
 

@@ -167,7 +167,6 @@ impl Mode for ImageRenderMode {
     }
 
     fn render_window(&mut self, ctx: &RenderCtx, _scroll: usize, _rows: usize) -> Result<Window> {
-        self.view.graphics = ctx.graphics;
         let term = self.view.prepare_term(ctx);
         // SVG rebuilds the source bitmap when zoom crosses an integer
         // bucket so the ROI crop has native detail; raster sources are

@@ -1,7 +1,7 @@
 # Image rendering
 
-peek displays static bitmap views through `ratatui-image` when your terminal supports Kitty, Sixel,
-or iTerm2. Other terminals, print output, plain mode, and multiplexer sessions use glyph rendering.
+peek displays bitmap views through `ratatui-image` when your terminal supports Kitty, Sixel, or
+iTerm2. Other terminals, print output, plain mode, and multiplexer sessions use glyph rendering.
 This document describes native output and the glyph algorithm.
 
 ## Native graphics
@@ -18,9 +18,9 @@ Pdfium to render directly into that viewport. Each output axis is capped at 4096
 preserved. Margins, background composition, grayscale, and reduced palettes apply before encoding.
 Input budgets and decoder allocation limits still apply independently.
 
-This path serves raster images, static SVG, PDF, CBZ, EPS/PostScript, audio covers, Keynote
-previews, and font specimens. Animations and EPUB chapter covers use glyphs. PDF text overlays also
-use glyphs until you turn the overlay off.
+This path serves static and animated raster images, static and animated SVG, PDF, CBZ,
+EPS/PostScript, audio covers, Keynote previews, font specimens, and EPUB cover-style chapters. PDF
+text overlays use glyphs until you turn the overlay off.
 
 The default `--image-mode auto` selects the detected protocol. You can request `kitty`, `sixel`, or
 `iterm2`. An unavailable request produces a warning and falls back to `full`. Explicit glyph modes

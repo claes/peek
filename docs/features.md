@@ -320,12 +320,12 @@ gets three views:
 - **Read** (default): one chapter at a time, through the shared HTML rendering pipeline. This is the
   same `html2text` driver as the standalone HTML viewer.
   - `n` and `p` step forward and back through the spine. The status line shows `ch X/Y`.
-  - peek caches each rendered chapter at the current width, so stepping back is instant. A terminal
-    resize re-renders only the visible chapter.
+  - peek caches rendered text chapters at the current width. A terminal resize re-renders only the
+    visible chapter.
   - If an `<img>` tag has an empty or missing `alt`, peek shows a fallback `image: <basename>`
     label, so image references in chapters stay visible.
   - Cover-style chapters, which have almost no text and at least one image, render the first image
-    as ASCII art inline. For example, `peek book.epub` opens on the cover.
+    through the shared image renderer, using native graphics when supported and glyphs otherwise.
   - The TOC view still lists every container entry, so you can inspect any image through a nested
     peek view.
 - **TOC**: the raw ZIP file tree through the existing `ListingMode`. Use it to inspect cover images,

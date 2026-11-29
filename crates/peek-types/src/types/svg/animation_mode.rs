@@ -48,6 +48,8 @@ struct CacheKey {
     rows: u32,
     margin: u32,
     ascii: bool,
+    native: bool,
+    cell_aspect: u64,
     fit: FitMode,
     /// Zoom bucket the frame's source bitmap was rasterised for. A
     /// zoom-up crossing into the next integer bucket invalidates the
@@ -117,6 +119,7 @@ impl SvgAnimationMode {
             self.view.config.fit,
         );
         let zoom_bucket = integer_bucket(self.view.zoom().factor());
+        let config = self.view.render_config();
         let key = CacheKey {
             rotation: self.view.config.rotation,
             frame_idx: self.anim.current as u32,
@@ -127,6 +130,8 @@ impl SvgAnimationMode {
                 self.view.config.mode,
                 crate::types::image::pipeline::ImageMode::Ascii
             ),
+            native: config.mode.is_native(),
+            cell_aspect: term.cell_h_over_w.to_bits(),
             fit: self.view.config.fit,
             zoom_bucket,
         };

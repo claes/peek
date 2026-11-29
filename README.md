@@ -42,8 +42,8 @@ shortcuts, extraction, themes, and the full command-line reference.
 - **Presentations.** peek shows the text of `.pptx`, `.pptm`, `.ppsx`, and `.odp` files slide by
   slide. Press `n` and `p` to step through the slides. Search works within each slide. For Apple
   Keynote (`.key`) files, peek shows the embedded preview and the metadata.
-- **ASCII-art image rendering.** peek renders images with glyph-matched 24-bit color. Animated GIFs
-  work too.
+- **Image rendering.** peek uses Kitty, Sixel, or iTerm2 graphics when supported, with a
+  glyph-matched color fallback. Animated GIF, WebP, and SVG use the same rendering path.
 - **Documents.** peek reads Markdown, Jupyter notebooks (`.ipynb`), PDF, Adobe Illustrator (`.ai`),
   DOCX, ODT, RTF, EPUB, and CBZ. PDF pages render as images. Use `--fit width-smart` to trim
   near-white page margins. An optional reconstructed-text overlay (`o`) writes the real text over

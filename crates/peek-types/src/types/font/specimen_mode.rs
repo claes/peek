@@ -207,7 +207,6 @@ impl Mode for SpecimenMode {
     }
 
     fn render_window(&mut self, ctx: &RenderCtx, _scroll: usize, _rows: usize) -> Result<Window> {
-        self.view.graphics = ctx.graphics;
         let term = self.view.prepare_term(ctx);
         self.ensure_decoded_for_zoom(self.view.zoom().factor());
         let config = self.view.render_config();

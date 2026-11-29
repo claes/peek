@@ -226,6 +226,7 @@ mod graphics_tests {
             "test-data/sample.key",
             "test-images/tropical-jungle-rgbpreview.eps",
             "test-data/fonts/sacramento/Sacramento-Regular.ttf",
+            "test-books/frankenstein.epub",
         ] {
             let args = Args::parse_from(["peek", "--no-svg-anim", path]);
             let registry = Registry::new(&args.compose_opts()).expect("registry");
@@ -296,9 +297,13 @@ mod graphics_tests {
     }
 
     #[test]
-    fn animations_keep_full_glyph_output_for_explicit_native_requests() {
-        for path in ["test-images/lightning.gif", "test-images/loader-dots.svg"] {
-            let render = |request: &str| {
+    fn animations_use_native_graphics_and_keep_glyph_fallback() {
+        for path in [
+            "test-images/lightning.gif",
+            "test-images/rickroll.webp",
+            "test-images/loader-dots.svg",
+        ] {
+            let render = |request: &str, supported: bool| {
                 let args = Args::parse_from(["peek", "--image-mode", request, path]);
                 let registry = Registry::new(&args.compose_opts()).expect("registry");
                 let source =
@@ -330,19 +335,19 @@ mod graphics_tests {
                     term_rows: 10,
                     graphics: GraphicsCapabilities {
                         preferred: Some(ImageMode::Kitty),
-                        kitty: true,
+                        kitty: supported,
                         ..Default::default()
                     },
                 };
                 mode.render_window(&ctx, 0, 10).expect("frame")
             };
-            let glyphs = render("full");
-            let native = render("kitty");
-            assert!(native.bitmap.is_none());
-            assert_eq!(
-                native.lines, glyphs.lines,
-                "{path}: native request changed the glyph fallback"
-            );
+            let glyphs = render("full", true);
+            let native = render("kitty", true);
+            assert!(native.bitmap.is_some(), "{path}: native frame");
+            assert!(glyphs.bitmap.is_none());
+            let fallback = render("kitty", false);
+            assert!(fallback.bitmap.is_none());
+            assert_eq!(fallback.lines, glyphs.lines, "{path}: glyph fallback");
         }
     }
 

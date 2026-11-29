@@ -114,6 +114,7 @@ impl ImageView {
     /// cyclable `style_mode` onto the held config. Call once at the
     /// top of `render_window` before preparing the image.
     pub fn prepare_term(&mut self, ctx: &RenderCtx) -> TermSize {
+        self.graphics = ctx.graphics;
         self.config.style_mode = ctx.peek_theme.style_mode;
         if self.warned_mode != Some(self.config.mode)
             && let Some(warning) = self

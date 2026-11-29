@@ -13,12 +13,12 @@ An EPUB file has three views. To cycle through them, press `Tab`.
 - **Read** (default): shows one chapter at a time through the shared HTML rendering pipeline. It
   uses the same `html2text` driver as the standalone [HTML viewer](./html.md).
   - To step forward or back through the spine, press `n` or `p`. The status line shows `ch X/Y`.
-  - peek caches each rendered chapter at the current width, so stepping back is instant. When you
-    resize the terminal, peek renders only the visible chapter again.
+  - peek caches rendered text chapters at the current width. When you resize the terminal, peek
+    renders only the visible chapter again.
   - If an `<img>` tag has an empty or missing `alt`, peek shows the fallback label
     `image: <basename>`.
   - A cover-style chapter has almost no text and at least one image. peek renders its first image
-    inline as ASCII, so `peek book.epub` opens on the cover.
+    with the same native graphics selection and glyph fallback as standalone images.
 - **TOC**: shows the raw ZIP file tree. Use it to inspect cover images, stylesheets, or the OPF and
   NCX metadata files. To open the selected entry in a recursive peek, press `Enter`.
 - **Info**: shows the Dublin Core metadata from the OPF file. This includes the title, author
