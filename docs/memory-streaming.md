@@ -214,13 +214,20 @@ Positioned overlay words retain their existing single-page cache.
 ### SVG animation caches
 
 Each SVG animation retains at most 64 cached frames within a shared 128 MiB pixel budget. The budget
-counts native viewport RGBA payloads, source rasters, and glyph composited intermediates. Native
-mode retains only its current source raster in addition to finished frames. Least recently used
-frames are evicted as needed. An oversized frame can render without remaining cached. Eviction
-releases cache ownership, while the active session and screen can still hold shared pixel buffers.
-Temporary rasterization, parsed SVG trees, fonts, and protocol encoding require additional memory.
-Native output and native SVG rasters cap each axis at 4096 pixels.
+counts compressed native frame capacity, shared raw frame payloads, source rasters, and glyph
+composited intermediates. Compression is lossless and keeps raw storage when compression would use
+more memory. Compressed entries retain no raw allocations. Decoding validates the exact RGBA length
+and the 4096-pixel axis limit. Native mode retains only its current source raster in addition to
+finished frames. Least recently used frames are evicted as needed. An oversized frame can render
+without remaining cached. Eviction releases cache ownership, while the active session and screen can
+still hold shared pixel buffers. Temporary rasterization, parsed SVG trees, fonts, and protocol
+encoding require additional memory. Native output and native SVG rasters cap each axis at 4096
+pixels.
 
 The shared font fallback cache retains up to 256 requests, including unsuccessful searches. Each key
 has a character and at most 32 font IDs. Longer requests bypass caching, and decisions apply only to
 the shared immutable font database. Metadata-only SVG analysis does not rasterize.
+
+Safe translation animations retain one parsed, shaped SVG tree rather than parsing each frame again.
+The existing SVG input and parser guards still apply. Parsed-tree memory is separate from the pixel
+cache budget. Unsupported scene structures use the general renderer.

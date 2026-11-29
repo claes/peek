@@ -59,6 +59,7 @@
 //! - [`selectors`] — flat-selector CSS rule parser → [`selectors::CssRule`].
 //! - [`timeline`]  — merged frame timeline construction + per-target sampling.
 //! - [`marker`]    — `__PEEK_ANIM_*__` marker injection + [`render_frame`] substitution.
+//! - [`translation`] — retained shaped-tree rendering for one safe translation target.
 //! - [`util`]      — small shared helpers.
 
 use std::time::Duration;
@@ -72,6 +73,8 @@ mod scan;
 mod selectors;
 mod spec;
 mod timeline;
+mod translation;
+pub(crate) use translation::TranslationRenderer;
 mod util;
 
 pub use marker::render_frame;
@@ -97,6 +100,7 @@ pub struct AnimatedSvg {
     pub height_px: u32,
     /// Validated first-frame tree, consumed by the viewer on its first render.
     pub first_tree: Option<Box<resvg::usvg::Tree>>,
+    pub translation: Option<translation::TranslationSpec>,
 }
 
 /// One playable frame in the merged timeline.
@@ -285,7 +289,12 @@ fn parse_text(text: &str) -> ParseOutcome {
                 .into(),
         );
     }
-    let marked = marker::build_marked_svg(text, &targets);
+    let translation = translation::spec(text, &scanned.style_text, &targets, &frames);
+    let marked = marker::build_marked_svg(
+        text,
+        &targets,
+        translation.as_ref().map(|spec| spec.id.as_str()),
+    );
 
     let model = AnimatedSvg {
         marked,
@@ -295,6 +304,7 @@ fn parse_text(text: &str) -> ParseOutcome {
         width_px,
         height_px,
         first_tree: None,
+        translation,
     };
     ParseOutcome::Animated(model)
 }

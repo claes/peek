@@ -873,7 +873,7 @@ pub(crate) fn prepare_svg_tree(
     )
 }
 
-fn prepare_svg_inner(
+pub(crate) fn prepare_svg_inner(
     rasterize: impl FnOnce(u32, u32) -> Result<DynamicImage>,
     svg_w: u32,
     svg_h: u32,

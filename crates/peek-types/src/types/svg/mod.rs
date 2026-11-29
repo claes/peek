@@ -2,7 +2,8 @@
 //! XML source). The static-render path reuses `types::image` for
 //! rasterization; the animation path uses `types::image::pipeline::svg_anim`
 //! for the CSS-keyframe parser/timeline plus this module's
-//! `SvgAnimationMode` for playback (per-frame rasterize + LRU cache).
+//! `SvgAnimationMode` for playback, retained translation trees, and a lossless
+//! frame cache (`compressed_frame`).
 //!
 //! `info_gather` collects SVG-specific extras (viewBox, declared
 //! dimensions, element counts, security flags, animation summary) on
@@ -11,6 +12,7 @@
 
 pub mod animation_mode;
 pub mod compose;
+mod compressed_frame;
 pub mod extract;
 pub mod info;
 pub mod info_gather;

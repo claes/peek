@@ -114,6 +114,11 @@ pub(crate) fn rasterize_tree(
 
     resvg::render(tree, transform, &mut pixmap.as_mut());
 
+    straight_rgba(pixmap)
+}
+
+pub(crate) fn straight_rgba(pixmap: resvg::tiny_skia::Pixmap) -> Result<DynamicImage> {
+    let (width, height) = (pixmap.width(), pixmap.height());
     // Convert premultiplied RGBA (tiny-skia) to straight RGBA (image crate)
     let mut rgba_buf = pixmap.take();
     for pixel in rgba_buf.as_chunks_mut::<4>().0 {

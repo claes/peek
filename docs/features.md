@@ -813,13 +813,16 @@ steps:
    elements.
 2. The parser builds a merged frame timeline. `steps()` timing gets one frame per stop, and `linear`
    timing gets about 30 interpolated frames per second.
-3. `SvgAnimationMode` rasterizes each frame on demand from an SVG patched for that frame.
+3. `SvgAnimationMode` rasterizes each frame on demand from patched SVG or a retained translation
+   tree.
 
 A least recently used (LRU) cache holds up to 64 frames within a 128 MiB pixel budget. Native frames
-retain finished viewport pixels, while glyph frames retain raster intermediates. Keys account for
-viewport geometry, terminal cell pixels, fit, rotation, zoom, pan, background, color mode, and
-protocol. Native cache hits skip pixel preparation, but still need encoding and terminal output when
-switching images. The current native source also shares the byte budget.
+retain finished viewport pixels with lossless compression when it saves memory, while glyph frames
+retain raster intermediates. Safe single-target translation animations also reuse their parsed and
+shaped content on new frames. Keys account for viewport geometry, terminal cell pixels, fit,
+rotation, zoom, pan, background, color mode, and protocol. Native cache hits skip pixel preparation,
+but still need encoding and terminal output when switching images. The current native source also
+shares the byte budget.
 
 Phase 1 covers what files in the style of termsvg and asciinema-svg use: `transform` with
 `translateX`, `translateY`, or `translate` under `steps()` or `linear` timing.

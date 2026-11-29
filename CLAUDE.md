@@ -87,7 +87,7 @@ crates/
                     calamine, symphonia, ttf-parser, fontdue, mail-parser, x509-parser, …).
                     Types: binary, text, markdown, notebook, sql, sqlite, css, structured (JSON/
                     YAML/TOML/XML), csv, spreadsheet, presentation, image, html, email, ebook,
-                    document, pdf, eps, comic, svg, audio, archive, directory, disk_image, objfile,
+                    document, pdf, eps, comic, svg (retained translation trees + compressed frame cache), audio, archive, directory, disk_image, objfile,
                     classfile, cert, font, vobject, ds_store, lmdb.
   peek-manual/      user manual embedded in the binary (`--manual`). build.rs + preprocess.rs turn
                     manual/src/ into a static chapter table (drop images, strip relative link

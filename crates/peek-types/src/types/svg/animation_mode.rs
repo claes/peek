@@ -3,9 +3,11 @@
 //! for keybindings, scroll, and status, but rasterizes each frame on
 //! demand from a parsed [`AnimatedSvg`] model rather than holding
 //! pre-decoded pixel buffers. The bounded cache retains finished native
-//! viewports and glyph intermediates. Native output keeps one source raster
+//! viewports as compressed RGBA or shared raw pixels, plus glyph intermediates.
+//! Native output keeps one source raster
 //! for the current view. All retained pixels share a 128 MiB budget and a
-//! 64-entry limit. The screen layer owns protocol encoding and uploads.
+//! 64-entry limit. Safe translation animations retain their shaped tree. The
+//! screen layer owns protocol encoding and uploads.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use anyhow::Result;
 use peek_theme::PeekTheme;
 use syntect::highlighting::Color;
 
+use super::compressed_frame::CompressedFrame;
 use crate::types::image::anim_frame::AnimFrameState;
 use crate::types::image::pipeline::render::{self, PreparedImage, TermSize};
 use crate::types::image::pipeline::svg_anim::{self, AnimatedSvg};
@@ -72,7 +75,7 @@ struct NativeKey {
 
 struct NativeFrame {
     key: NativeKey,
-    bitmap: crate::viewer::image_render::BitmapFrame,
+    bitmap: CompressedFrame,
     total: usize,
     bounds: ViewBounds,
 }
@@ -89,6 +92,7 @@ pub(crate) struct SvgAnimationMode {
     last_bounds: Option<ViewBounds>,
     native_cache: VecDeque<NativeFrame>,
     first_tree: Option<Box<resvg::usvg::Tree>>,
+    translation: Option<svg_anim::TranslationRenderer>,
 }
 
 const SVG_ANIM_ACTIONS: &[HelpEntry] = &[
@@ -114,7 +118,15 @@ impl SvgAnimationMode {
             !model.frames.is_empty(),
             "SvgAnimationMode requires \u{2265}1 frame"
         );
-        let first_tree = model.first_tree.take();
+        let (translation, first_tree) = match model.first_tree.take() {
+            Some(tree) => {
+                match svg_anim::TranslationRenderer::try_new(model.translation.as_ref(), tree) {
+                    Ok(renderer) => (Some(renderer), None),
+                    Err(tree) => (None, Some(tree)),
+                }
+            }
+            None => (None, None),
+        };
         Self {
             model: Arc::new(model),
             anim: AnimFrameState::new(),
@@ -123,6 +135,7 @@ impl SvgAnimationMode {
             last_bounds: None,
             native_cache: VecDeque::new(),
             first_tree,
+            translation,
         }
     }
 
@@ -163,7 +176,17 @@ impl SvgAnimationMode {
             } else {
                 None
             };
-            let prep = if let Some(tree) = tree {
+            let prep = if let Some(renderer) = &self.translation {
+                render::prepare_svg_inner(
+                    |w, h| renderer.rasterize(self.anim.current, w, h),
+                    self.model.width_px,
+                    self.model.height_px,
+                    &config,
+                    term,
+                    zoom_bucket,
+                    key.native_cells,
+                )?
+            } else if let Some(tree) = tree {
                 render::prepare_svg_tree(
                     &tree,
                     self.model.width_px,
@@ -258,7 +281,7 @@ impl SvgAnimationMode {
         let entry = self.native_cache.remove(idx)?;
         self.last_bounds = Some(entry.bounds);
         let window = Window {
-            bitmap: Some(entry.bitmap.clone()),
+            bitmap: Some(entry.bitmap.decode().ok()?),
             lines: Vec::new(),
             total: entry.total,
         };
@@ -282,7 +305,7 @@ impl SvgAnimationMode {
             + self
                 .native_cache
                 .iter()
-                .map(|entry| entry.bitmap.rgba.len())
+                .map(|entry| entry.bitmap.bytes())
                 .sum::<usize>()
     }
 
@@ -325,10 +348,12 @@ impl Mode for SvgAnimationMode {
         let bounds = self.view.view_bounds(prep, term);
         self.last_bounds = Some(bounds);
         let window = self.view.render_prepared(prep, term);
-        if let (Some(key), Some(bitmap)) = (native_key, &window.bitmap) {
+        if let (Some(key), Some(bitmap)) = (native_key, &window.bitmap)
+            && let Ok(bitmap) = CompressedFrame::new(bitmap.clone())
+        {
             self.native_cache.push_back(NativeFrame {
                 key,
-                bitmap: bitmap.clone(),
+                bitmap,
                 total: window.total,
                 bounds,
             });
@@ -447,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn native_revisits_reuse_finished_pixels_and_respect_budget() {
+    fn native_revisits_restore_finished_pixels_and_respect_budget() {
         let info = FileInfo {
             file_name: String::new(),
             path: String::new(),
@@ -484,13 +509,14 @@ mod tests {
         assert_eq!(mode.cache.len(), 1);
         mode.handle(Action::Prev);
         let revisited = mode.render_window(&ctx, 0, 20).unwrap().bitmap.unwrap();
-        assert!(Arc::ptr_eq(&first.rgba, &revisited.rgba));
+        assert_eq!(first.rgba, revisited.rgba);
         assert_eq!(mode.cache.back().unwrap().0.frame_idx, 1);
         let source_bytes = mode.cache.back().unwrap().1.source.as_bytes().len();
-        mode.trim_cache(true, source_bytes + first.rgba.len());
+        let stored_bytes = mode.native_cache.back().unwrap().bitmap.bytes();
+        mode.trim_cache(true, source_bytes + stored_bytes);
         assert_eq!(mode.native_cache.len(), 1);
         assert_eq!(mode.native_cache[0].key.frame, 0);
-        assert!(mode.cache_bytes() <= source_bytes + first.rgba.len());
+        assert!(mode.cache_bytes() <= source_bytes + stored_bytes);
         mode.trim_cache(false, 0);
         assert_eq!(mode.cache_bytes(), 0);
         let uncached = mode.render_window(&ctx, 0, 20).unwrap().bitmap.unwrap();
@@ -523,13 +549,14 @@ mod tests {
         mode.invalidate_cache();
         mode.render_window(&ctx, 0, 20).unwrap();
         let frame = mode.native_cache.pop_back().unwrap();
+        let pixels = frame.bitmap.decode().unwrap();
         for idx in 0..=FRAME_CACHE {
             mode.native_cache.push_back(NativeFrame {
                 key: NativeKey {
                     frame: idx,
                     ..frame.key
                 },
-                bitmap: frame.bitmap.clone(),
+                bitmap: CompressedFrame::new(pixels.clone()).unwrap(),
                 total: frame.total,
                 bounds: frame.bounds,
             });

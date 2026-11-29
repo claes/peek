@@ -448,19 +448,26 @@ and scroll. Native SVGs rasterize at actual terminal cell pixel dimensions, incl
 zoom, rather than resizing an assumed 8×16 cell grid. Glyph sampling keeps its existing grid. Static
 SVGs parse once per preparation. Native finishing blends RGBA buffers in place.
 
-The animation cache retains up to 64 frames and 128 MiB of pixel payloads. Native entries hold
-finished immutable viewport pixels. Glyph entries hold prepared source and composited buffers.
-Native output keeps one current source for pan and zoom, also counted in the byte budget. Native
-keys include frame, viewport, cell dimensions, aspect, width, margin, fit, rotation, zoom, pan,
-background, color mode, and resolved protocol. Cache hits reuse pixel buffers, while the screen
-continues to own encoding and upload cleanup. Settings invalidate or select different cache entries.
+The animation cache retains up to 64 frames and 128 MiB of pixel payloads. Native entries hold RGBA
+viewports with lossless compression, or shared raw pixels when compression would use more memory.
+Decoding is bounded to the expected RGBA length and a 4096-pixel maximum axis. Compressed entries
+hold no references to the raw allocation after insertion. Glyph entries hold prepared source and
+composited buffers. Native output keeps one current source for pan and zoom, also counted in the
+byte budget. Native keys include frame, viewport, cell dimensions, aspect, width, margin, fit,
+rotation, zoom, pan, background, color mode, and resolved protocol. Cache hits decode or share pixel
+buffers, while the screen continues to own encoding and upload cleanup. Settings invalidate or
+select different cache entries.
 
 `svg_anim::analyze_bytes` gathers structural metadata without rasterization. Composition uses the
 validated parser and retains its first-frame `usvg::Tree` for the first displayed frame, then drops
-that tree. Font fallback decisions use a process-wide 256-entry LRU, including unsuccessful
-searches, keyed by character and the complete excluded-font list. Lists longer than 32 fonts bypass
-the cache. Decisions are reused only for the immutable shared font database. The default resolver
-still chooses the font.
+that tree for general animations. Safe single-target translations retain the shaped tree and change
+only the target's rendering transform. Viewport clips remain fixed. Complex ancestor compositing,
+masks, filters, references, and attribute-selector CSS use the general renderer.
+`svg_anim/translation.rs` validates eligibility and renders the retained tree.
+`types/svg/compressed_frame.rs` owns the protocol-independent cache representation. Font fallback
+decisions use a process-wide 256-entry LRU, including unsuccessful searches, keyed by character and
+the complete excluded-font list. Lists longer than 32 fonts bypass the cache. Decisions are reused
+only for the immutable shared font database. The default resolver still chooses the font.
 
 Composition happens in `types::svg::compose::compose`. An animation model produces
 `SvgAnimationMode`. Unsupported animations fall back to a static `ImageRenderMode`. `--no-svg-anim`
