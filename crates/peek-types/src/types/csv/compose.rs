@@ -132,6 +132,8 @@ mod tests {
             language: None,
             width: 0,
             margin: 0,
+            rotation: Default::default(),
+            fit: None,
             image_mode: String::new(),
             background: String::new(),
             edge_density: 0.0,

@@ -53,6 +53,7 @@ const ANIM_ACTIONS: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ScrollLeft, Action::ScrollRight],
         "Scroll left / right (FitHeight)",
@@ -86,9 +87,13 @@ impl Mode for AnimationMode {
     fn render_window(&mut self, ctx: &RenderCtx, _scroll: usize, _rows: usize) -> Result<Window> {
         let term = self.view.prepare_term(ctx);
         let frame = &self.frames[self.anim.current];
-        let prep = render::prepare_decoded(frame.image.clone(), &self.view.config, term);
+        let prep = render::prepare_decoded(frame.image.clone(), &self.view.render_config(), term);
         self.last_bounds = Some(self.view.view_bounds(&prep, term));
         Ok(self.view.render_prepared(&prep, term))
+    }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.view.take_warnings()
     }
 
     fn rerender_on_resize(&self) -> bool {
@@ -158,5 +163,96 @@ impl Mode for AnimationMode {
         let mut segs = self.view.status_segments(theme);
         segs.push((self.anim.status_segment(self.frames.len()), theme.label));
         segs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use peek_theme::{PeekThemeName, StyleMode, ThemeManager};
+
+    use super::*;
+    use crate::info::{FileInfo, NoExtras, RenderOptions};
+    use crate::viewer::image_render::{GraphicsCapabilities, ImageMode};
+
+    #[test]
+    fn animation_views_use_live_graphics_and_pipe_fallback() {
+        let info = FileInfo {
+            file_name: String::new(),
+            path: String::new(),
+            size_bytes: 0,
+            mimes: Vec::new(),
+            warnings: Vec::new(),
+            modified: None,
+            created: None,
+            permissions: None,
+            compression: None,
+            extras: Box::new(NoExtras),
+        };
+        let tm = ThemeManager::new(PeekThemeName::IdeaDark, StyleMode::TrueColor);
+        let mut ctx = RenderCtx {
+            graphics: GraphicsCapabilities {
+                preferred: Some(ImageMode::Kitty),
+                kitty: true,
+                cell_width: 8,
+                cell_height: 16,
+                ..Default::default()
+            },
+            file_info: &info,
+            theme_name: PeekThemeName::IdeaDark,
+            peek_theme: tm.peek_theme(),
+            render_opts: RenderOptions::default(),
+            term_cols: 40,
+            term_rows: 20,
+        };
+        let config = ImageConfig {
+            rotation: Default::default(),
+            mode: ImageMode::Auto,
+            width: 0,
+            background: crate::viewer::image_render::Background::White,
+            margin: 0,
+            style_mode: StyleMode::TrueColor,
+            edge_density: 0.1,
+            fit: crate::viewer::image_render::FitMode::Contain,
+        };
+        let raster = AnimationMode::new(
+            vec![
+                AnimFrame {
+                    image: image::DynamicImage::new_rgb8(80, 40),
+                    delay: Duration::from_millis(100),
+                },
+                AnimFrame {
+                    image: image::DynamicImage::new_rgb8(40, 80),
+                    delay: Duration::from_millis(100),
+                },
+            ],
+            config,
+        );
+        let svg_source = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+<style>@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+</style>
+<rect style="animation: fade 1s infinite" width="80" height="40" fill="red"/></svg>"#;
+        let model = crate::types::image::pipeline::svg_anim::try_parse_bytes(svg_source).unwrap();
+        let svg = crate::types::svg::SvgAnimationMode::new(model, config);
+        for mut mode in [Box::new(raster) as Box<dyn Mode>, Box::new(svg)] {
+            for protocol in [ImageMode::Kitty, ImageMode::Sixel, ImageMode::Iterm2] {
+                ctx.graphics.preferred = Some(protocol);
+                ctx.graphics.sixel = true;
+                ctx.graphics.iterm2 = true;
+                let win = mode.render_window(&ctx, 0, 20).unwrap();
+                assert_eq!(win.bitmap.unwrap().protocol, protocol);
+                mode.handle(Action::Next);
+                assert!(mode.render_window(&ctx, 0, 20).unwrap().bitmap.is_some());
+            }
+            let capped = ctx.capped_for_image_pipe();
+            let glyphs = mode.render_window(&capped, 0, 20).unwrap();
+            assert!(glyphs.bitmap.is_none());
+            assert!(!glyphs.lines.is_empty());
+            assert!(mode.render_window(&ctx, 0, 20).unwrap().bitmap.is_some());
+            mode.handle(Action::RotateClockwise);
+            ctx.term_cols = 30;
+            assert!(mode.render_window(&ctx, 0, 20).unwrap().bitmap.is_some());
+            mode.handle(Action::CycleImageMode);
+            assert!(mode.render_window(&ctx, 0, 20).unwrap().bitmap.is_none());
+        }
     }
 }

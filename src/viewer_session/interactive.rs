@@ -1,4 +1,3 @@
-use std::io;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -36,9 +35,8 @@ pub fn run(
     access: super::Access,
     deferred: Option<super::Deferred>,
 ) -> Result<()> {
-    with_alternate_screen(|stdout| {
+    with_alternate_screen(|_stdout| {
         event_loop(
-            stdout,
             source,
             detected,
             theme_name,
@@ -55,7 +53,6 @@ pub fn run(
 
 #[allow(clippy::too_many_arguments)]
 fn event_loop(
-    stdout: &mut io::Stdout,
     source: InputSource,
     detected: Detected,
     theme_name: PeekThemeName,
@@ -67,7 +64,6 @@ fn event_loop(
     access: super::Access,
     deferred: Option<super::Deferred>,
 ) -> Result<()> {
-    let name = source.name().to_string();
     let mut state = ViewerState::new(
         source,
         detected,
@@ -81,7 +77,8 @@ fn event_loop(
         deferred,
     )?;
 
-    redraw(stdout, &mut state, &name)?;
+    state.initialize_graphics();
+    redraw(&mut state)?;
 
     loop {
         // Timer-driven modes (Animation) wake the loop with a deadline;
@@ -93,7 +90,7 @@ fn event_loop(
             // Timeout: tick the active mode (e.g. advance animation frame).
             if state.tick_active() {
                 state.invalidate_active();
-                redraw(stdout, &mut state, &name)?;
+                redraw(&mut state)?;
             }
             continue;
         }
@@ -152,7 +149,7 @@ fn event_loop(
         }
 
         if needs_redraw {
-            redraw(stdout, &mut state, &name)?;
+            redraw(&mut state)?;
         }
     }
 }
@@ -182,17 +179,19 @@ fn dispatch_action(state: &mut ViewerState, action: Action) -> Result<ActionOutc
     })
 }
 
-fn redraw(stdout: &mut io::Stdout, state: &mut ViewerState, _root_name: &str) -> Result<()> {
-    state.ensure_active_rendered()?;
-    let status = if let Some(prompt) = state.active_prompt() {
-        // Reuse the selection-coloured status background so the
-        // prompt visually slots in.
-        let theme = &state.peek_theme;
-        theme.paint_bg(&prompt.render_status_line(theme), theme.selection)
-    } else {
-        render_status_line(state)
-    };
-    state.draw(stdout, &status)
+fn redraw(state: &mut ViewerState) -> Result<()> {
+    loop {
+        state.ensure_active_rendered()?;
+        let status = if let Some(prompt) = state.active_prompt() {
+            let theme = &state.peek_theme;
+            theme.paint_bg(&prompt.render_status_line(theme), theme.selection)
+        } else {
+            render_status_line(state)
+        };
+        if state.draw(&status)? {
+            return Ok(());
+        }
+    }
 }
 
 fn render_status_line(state: &mut ViewerState) -> String {

@@ -35,6 +35,23 @@ pub enum StyleMode {
 }
 
 impl StyleMode {
+    /// Apply the same color budget to bitmap pixels as to themed text.
+    pub fn pixel_rgb(self, rgb: [u8; 3]) -> [u8; 3] {
+        let [r, g, b] = rgb;
+        match self {
+            Self::Grayscale | Self::Plain => [rgb_to_luminance(r, g, b); 3],
+            Self::Ansi16 => {
+                let (r, g, b) = sgr::ansi16_to_rgb(rgb_to_ansi16(r, g, b));
+                [r, g, b]
+            }
+            Self::Ansi256 => {
+                let (r, g, b) = sgr::ansi256_to_rgb(rgb_to_ansi256(r, g, b));
+                [r, g, b]
+            }
+            Self::TrueColor => rgb,
+        }
+    }
+
     pub fn cli_name(self) -> &'static str {
         match self {
             Self::TrueColor => "truecolor",

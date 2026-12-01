@@ -1,5 +1,10 @@
 # peek
 
+Use `--rotate -90` for a counterclockwise quarter-turn, or press `r` / `R` in image views.
+
+Static image views, including PDF pages, use Kitty, Sixel, or iTerm2 graphics when supported. Use
+`--image-mode full` for glyph art. Printing and multiplexer sessions retain glyph rendering.
+
 ```
                  __
    ___  ___ ___ / /__
@@ -37,11 +42,12 @@ shortcuts, extraction, themes, and the full command-line reference.
 - **Presentations.** peek shows the text of `.pptx`, `.pptm`, `.ppsx`, and `.odp` files slide by
   slide. Press `n` and `p` to step through the slides. Search works within each slide. For Apple
   Keynote (`.key`) files, peek shows the embedded preview and the metadata.
-- **ASCII-art image rendering.** peek renders images with glyph-matched 24-bit color. Animated GIFs
-  work too.
+- **Image rendering.** peek uses Kitty, Sixel, or iTerm2 graphics when supported, with a
+  glyph-matched color fallback. Animated GIF, WebP, and SVG use the same rendering path.
 - **Documents.** peek reads Markdown, Jupyter notebooks (`.ipynb`), PDF, Adobe Illustrator (`.ai`),
-  DOCX, ODT, RTF, EPUB, and CBZ. PDF pages render as images. An optional reconstructed-text overlay
-  (`o`) writes the real text over the pixels at a matching zoom.
+  DOCX, ODT, RTF, EPUB, and CBZ. PDF pages render as images. Use `--fit width-smart` to trim
+  near-white page margins. An optional reconstructed-text overlay (`o`) writes the real text over
+  the pixels at a matching zoom.
 - **Email.** peek reads `.eml` messages and `.mbox` mailboxes. It renders the headers and the body,
   lists the attachments, and extracts them. You can drill into a message from the message list.
 - **Calendars and contacts.** peek renders iCalendar (`.ics`) files as agenda cards and vCard
@@ -72,6 +78,13 @@ peek is a single-file viewer. It reads one path, or stdin, at a time. To view se
 peek once for each file.
 
 ## Install
+
+With Nix, build and run peek from this checkout:
+
+```sh
+nix build
+nix run . -- src/main.rs
+```
 
 On macOS or Linux, run:
 

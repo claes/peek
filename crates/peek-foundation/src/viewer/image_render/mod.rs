@@ -9,6 +9,7 @@
 //! `types/image`; only the config the engine reads and the geometry the
 //! viewer drives live here.
 
+mod bitmap;
 mod config;
 mod image_mode;
 pub mod scroll;
@@ -17,7 +18,8 @@ pub mod zoom_pan;
 
 // `pub` (not `pub(crate)`) so the `types/image` engine can re-export these
 // with `pub use` at the historical `pipeline::*` / `render::*` paths.
-pub use config::{Background, FitMode, ImageConfig, TermSize};
+pub use bitmap::{BitmapFrame, GraphicsCapabilities};
+pub use config::{Background, FitMode, ImageConfig, Rotation, TermSize};
 pub use image_mode::ImageMode;
 pub use scroll::ScrollBounds;
 pub use zoom::ZoomLevel;

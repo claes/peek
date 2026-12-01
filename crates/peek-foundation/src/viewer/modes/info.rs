@@ -58,7 +58,11 @@ impl Mode for InfoMode {
         let full = &self.cache.as_ref().expect("cache populated").lines;
         let total = full.len();
         let lines = slice_window(full, scroll, rows);
-        Ok(Window { lines, total })
+        Ok(Window {
+            bitmap: None,
+            lines,
+            total,
+        })
     }
 
     fn rerender_on_resize(&self) -> bool {
@@ -119,6 +123,7 @@ mod tests {
         peek_theme: &'a peek_theme::PeekTheme,
     ) -> RenderCtx<'a> {
         RenderCtx {
+            graphics: Default::default(),
             file_info,
             theme_name: PeekThemeName::IdeaDark,
             peek_theme,

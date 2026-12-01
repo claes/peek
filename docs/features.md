@@ -320,12 +320,12 @@ gets three views:
 - **Read** (default): one chapter at a time, through the shared HTML rendering pipeline. This is the
   same `html2text` driver as the standalone HTML viewer.
   - `n` and `p` step forward and back through the spine. The status line shows `ch X/Y`.
-  - peek caches each rendered chapter at the current width, so stepping back is instant. A terminal
-    resize re-renders only the visible chapter.
+  - peek caches rendered text chapters at the current width. A terminal resize re-renders only the
+    visible chapter.
   - If an `<img>` tag has an empty or missing `alt`, peek shows a fallback `image: <basename>`
     label, so image references in chapters stay visible.
   - Cover-style chapters, which have almost no text and at least one image, render the first image
-    as ASCII art inline. For example, `peek book.epub` opens on the cover.
+    through the shared image renderer, using native graphics when supported and glyphs otherwise.
   - The TOC view still lists every container entry, so you can inspect any image through a nested
     peek view.
 - **TOC**: the raw ZIP file tree through the existing `ListingMode`. Use it to inspect cover images,
@@ -424,7 +424,19 @@ peek adds a synthetic TOC of those images next to Read. To pull one out through 
 pipeline, press `e` or pass `--extract`. Plain RTF files without embedded images keep the single
 view.
 
+Image-rendering views support `r` clockwise and `R` counterclockwise rotation in 90° steps.
+`--rotate` sets the initial angle, including negative counterclockwise values. Rotation recalculates
+fit geometry and resets zoom and pan. It applies to native and glyph rendering, including SVG,
+animations, font specimens, previews, covers, PDF, and comics. Document rotation persists across
+pages. Original files and extracted images are unchanged.
+
 #### PDF / Adobe Illustrator ✅
+
+The `f` key cycles ordinary and smart variants of containment, width, and height fitting. The
+`--fit` option selects the initial mode. PDF defaults to ordinary width fitting. Smart fitting trims
+near-white outer margins around visible text, figures, and annotations, with safety padding.
+Detection uses a bounded preview and caches each page's bounds. Blank pages fall back to the whole
+page. Colored backgrounds can prevent trimming, and very faint marks can escape detection.
 
 A `.pdf` file uses the Portable Document Format. It's a binary container with paged content,
 optional attachments, and a metadata dictionary. peek shows it in several views powered by Pdfium.
@@ -801,10 +813,16 @@ steps:
    elements.
 2. The parser builds a merged frame timeline. `steps()` timing gets one frame per stop, and `linear`
    timing gets about 30 interpolated frames per second.
-3. `SvgAnimationMode` rasterizes each frame on demand from an SVG patched for that frame.
+3. `SvgAnimationMode` rasterizes each frame on demand from patched SVG or a retained translation
+   tree.
 
-A bounded LRU (least recently used) cache holds 64 entries, keyed by
-`(frame, grid_cols, grid_rows)`. After the first loop, a full second loop costs nothing.
+A least recently used (LRU) cache holds up to 64 frames within a 128 MiB pixel budget. Native frames
+retain finished viewport pixels with lossless compression when it saves memory, while glyph frames
+retain raster intermediates. Safe single-target translation animations also reuse their parsed and
+shaped content on new frames. Keys account for viewport geometry, terminal cell pixels, fit,
+rotation, zoom, pan, background, color mode, and protocol. Native cache hits skip pixel preparation,
+but still need encoding and terminal output when switching images. The current native source also
+shares the byte budget.
 
 Phase 1 covers what files in the style of termsvg and asciinema-svg use: `transform` with
 `translateX`, `translateY`, or `translate` under `steps()` or `linear` timing.
@@ -2002,6 +2020,15 @@ scrolling. `Enter` opens the value of the row, and `e` saves it.
 
 The help screen (`h`) is the authoritative in-app reference. All bindings derive from a single
 source, `crates/peek-foundation/src/viewer/ui/keys.rs::Action::bindings`.
+
+## Native terminal graphics ✅
+
+Static images, SVG, PDF, CBZ, EPS/PostScript, audio covers, Keynote previews, and font specimens use
+`ratatui-image` with Kitty, Sixel, or iTerm2 when supported. `--image-mode auto` is the default.
+Explicit protocol requests fall back to glyphs with a warning when unavailable. Existing image
+controls and color modes apply to native output. Kitty uploads use lossless compression after a
+positive capability response. Printing, plain mode, multiplexers, animations, EPUB chapter covers,
+and PDF reconstructed-text overlays retain glyph rendering.
 
 ## Color and rendering
 

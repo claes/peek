@@ -93,8 +93,8 @@ pub struct Args {
     #[arg(short = 'w', long, default_value = "0", hide_short_help = true)]
     pub width: u32,
 
-    /// Image rendering mode: "full" (all glyphs), "block" (blocks + punctuation), "geo" (blocks + lines only), "ascii" (legacy density ramp), "contour" (Sobel edge line-art)
-    #[arg(short = 'm', long, default_value = "full", value_parser = ["full", "block", "geo", "ascii", "contour"], hide_short_help = true)]
+    /// Image rendering mode: "auto" (native graphics when supported), "kitty", "sixel", "iterm2", "full" (all glyphs), "block" (blocks + punctuation), "geo" (blocks + lines only), "ascii" (legacy density ramp), "contour" (Sobel edge line-art)
+    #[arg(short = 'm', long, default_value = "auto", value_parser = ["auto", "kitty", "sixel", "iterm2", "full", "block", "geo", "ascii", "contour"], hide_short_help = true)]
     pub image_mode: String,
 
     /// Edge density target for contour mode (fraction of pixels marked as edges, 0.01..0.5)
@@ -108,6 +108,19 @@ pub struct Args {
     /// Image margin in pixels of transparent padding (0 = no margin)
     #[arg(long, default_value = "0", hide_short_help = true)]
     pub margin: u32,
+
+    /// Initial image fit: contain, contain-smart, width, width-smart, height, height-smart. Smart variants trim near-white PDF margins
+    #[arg(long, value_parser = ["contain", "contain-smart", "width", "width-smart", "height", "height-smart"], hide_short_help = true)]
+    pub fit: Option<String>,
+
+    /// Rotate image views in degrees: positive clockwise, negative counterclockwise (multiples of 90)
+    #[arg(
+        long,
+        default_value = "0",
+        allow_negative_numbers = true,
+        hide_short_help = true
+    )]
+    pub rotate: peek_foundation::viewer::image_render::Rotation,
 
     /// Disable SVG animation playback; render the static SVG instead
     #[arg(long, hide_short_help = true)]
@@ -267,6 +280,11 @@ impl Args {
             language: self.language.clone(),
             width: self.width,
             margin: self.margin,
+            rotation: self.rotate,
+            fit: self
+                .fit
+                .as_deref()
+                .and_then(crate::viewer::image_render::FitMode::parse),
             image_mode: self.image_mode.clone(),
             background: self.background.clone(),
             edge_density: self.edge_density,
@@ -283,6 +301,49 @@ mod tests {
         assert_eq!(ColorArg::Auto.resolve(true, false), StyleMode::TrueColor);
         assert_eq!(ColorArg::Auto.resolve(false, false), StyleMode::Plain);
         assert_eq!(ColorArg::Auto.resolve(true, true), StyleMode::Plain);
+    }
+
+    #[test]
+    fn rotation_cli_accepts_negative_integers_and_rejects_partial_turns() {
+        use peek_foundation::viewer::image_render::Rotation;
+        assert_eq!(
+            Args::parse_from(["peek"]).compose_opts().rotation,
+            Rotation::Deg0
+        );
+        for (value, expected) in [
+            ("90", Rotation::Deg90),
+            ("-90", Rotation::Deg270),
+            ("-180", Rotation::Deg180),
+            ("450", Rotation::Deg90),
+        ] {
+            assert_eq!(
+                Args::parse_from(["peek", "--rotate", value])
+                    .compose_opts()
+                    .rotation,
+                expected
+            );
+        }
+        assert!(Args::try_parse_from(["peek", "--rotate", "45"]).is_err());
+    }
+
+    #[test]
+    fn fit_cli_accepts_six_modes_and_keeps_the_default_unset() {
+        assert!(Args::parse_from(["peek"]).compose_opts().fit.is_none());
+        for spelling in [
+            "contain",
+            "contain-smart",
+            "width",
+            "width-smart",
+            "height",
+            "height-smart",
+        ] {
+            let parsed = Args::parse_from(["peek", "--fit", spelling]);
+            assert_eq!(
+                parsed.compose_opts().fit,
+                crate::viewer::image_render::FitMode::parse(spelling)
+            );
+        }
+        assert!(Args::try_parse_from(["peek", "--fit", "invalid"]).is_err());
     }
 
     #[test]

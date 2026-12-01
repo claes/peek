@@ -108,6 +108,8 @@ pub enum Action {
     CycleImageModeBack,
     /// Cycle the image fit mode (contain / fit-width / fit-height).
     CycleFitMode,
+    RotateClockwise,
+    RotateCounterclockwise,
     /// Scroll the visible viewport one step left (FitHeight images).
     ScrollLeft,
     /// Scroll the visible viewport one step right (FitHeight images).
@@ -219,6 +221,8 @@ impl Action {
             Action::CycleBackgroundBack => binds![B::plain(Char('B'))],
             Action::CycleImageMode      => binds![B::plain(Char('m'))],
             Action::CycleImageModeBack  => binds![B::plain(Char('M'))],
+            Action::RotateClockwise     => binds![B::plain(Char('r'))],
+            Action::RotateCounterclockwise => binds![B::plain(Char('R'))],
             Action::CycleFitMode        => binds![B::plain(Char('f'))],
             Action::ScrollLeft          => binds![B::plain(Left)],
             Action::ScrollRight         => binds![B::plain(Right)],
@@ -315,6 +319,8 @@ impl Action {
             | Action::CycleImageMode
             | Action::CycleImageModeBack
             | Action::CycleFitMode
+            | Action::RotateClockwise
+            | Action::RotateCounterclockwise
             | Action::ScrollLeft
             | Action::ScrollRight
             | Action::ToggleLineNumbers
@@ -327,6 +333,10 @@ impl Action {
             | Action::ZoomReset
             | Action::ZoomPreset(_) => true,
         }
+    }
+
+    pub fn is_rotation(self) -> bool {
+        matches!(self, Self::RotateClockwise | Self::RotateCounterclockwise)
     }
 
     /// True for every action that conceptually moves the viewport.

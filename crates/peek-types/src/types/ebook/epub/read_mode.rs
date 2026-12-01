@@ -16,26 +16,27 @@
 //!   being silently dropped by html2text.
 //! - Cover-style chapters (chapter renders to ≤ 3 non-empty lines and
 //!   the source has at least one `<img>`) render that first image as
-//!   ASCII art inline. The TOC view still exposes every container
-//!   entry for general image inspection via recursive peek.
+//!   native graphics when supported, with a glyph fallback. The TOC view
+//!   exposes every container entry for image inspection via recursive peek.
 //!
-//! These two are why the reader plugs into the *text* shell, not the
-//! paged-*image* `PagedImageMode<R>`: chapter search and cover-image
-//! rendering don't belong on the image trait (PDFs don't search per page;
-//! comics never cover-render text). The image-config cycle keys are wired
-//! through [`PagedText::pre_handle`].
+//! Image-only chapters use the shared bitmap viewport renderer. The text
+//! shell caches resource names; this reader retains only the active decoded
+//! cover so visited chapters do not accumulate full-resolution pixels.
+
+use std::sync::Arc;
 
 use anyhow::Result;
 use peek_io::InputSource;
 use peek_theme::StyleMode;
 
 use super::package::{self, Chapter, Package};
+use crate::types::image::paged_render::render_shared_image_window;
 use crate::types::image::pipeline::ImageConfig;
-use crate::types::image::pipeline::render::{self as image_render, GridWindow, prepare_decoded};
 use crate::viewer::cell_size;
-use crate::viewer::modes::{Handled, RenderCtx};
+use crate::viewer::modes::{Handled, RenderCtx, Window};
 use crate::viewer::paged::{
-    self, CYCLE_FIT_HELP, PageCacheKey, PagedText, PagedTextReadMode, cycle_image_config,
+    self, CYCLE_FIT_HELP, PageCacheKey, PagedText, PagedTextReadMode, RenderArgs, TextPage,
+    cycle_image_config,
 };
 use crate::viewer::ui::{Action, HelpEntry};
 
@@ -58,6 +59,7 @@ const EXTRA_ACTIONS: &[HelpEntry] = &[
         "Cycle render mode (cover image)",
     ),
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
 ];
 
 /// Heuristic threshold: chapters that produce at most this many
@@ -73,6 +75,7 @@ pub(crate) struct EpubReader {
     image_config: ImageConfig,
     chapters: Vec<Chapter>,
     warnings: Vec<String>,
+    cover: Option<(String, Arc<image::DynamicImage>)>,
 }
 
 impl EpubReader {
@@ -86,6 +89,7 @@ impl EpubReader {
             image_config,
             chapters: package.chapters,
             warnings: Vec::new(),
+            cover: None,
         })
     }
 }
@@ -118,19 +122,55 @@ impl PagedText for EpubReader {
         )
     }
 
-    fn render_page(&mut self, idx: usize, ctx: &RenderCtx) -> Result<Vec<String>> {
-        // Disjoint field borrows: the render reads `source` / `chapters` /
-        // `image_config` (Copy) and pushes into `warnings`.
+    fn render_page(&mut self, idx: usize, ctx: &RenderCtx) -> Result<TextPage> {
         render_chapter(
             &self.source,
             &self.chapters,
-            self.image_config,
             idx,
             ctx.term_cols,
-            ctx.term_rows,
             ctx.peek_theme.style_mode,
             &mut self.warnings,
+            &mut self.cover,
         )
+    }
+
+    fn render_image(&mut self, resource: &str, ctx: &RenderCtx, scroll: usize) -> Result<Window> {
+        if self.cover.as_ref().is_none_or(|(path, _)| path != resource) {
+            let mut zip = package::open_zip(&self.source)?;
+            let bytes = package::read_entry(&mut zip, resource)?;
+            let image = image::load_from_memory(&bytes)?;
+            self.cover = Some((resource.to_owned(), Arc::new(image)));
+        }
+        let image = Arc::clone(&self.cover.as_ref().expect("cover loaded").1);
+        let graphics = ctx.graphics;
+        if let Some(warning) =
+            graphics.fallback_warning(self.image_config.mode, ctx.peek_theme.style_mode)
+            && !self.warnings.contains(&warning)
+        {
+            self.warnings.push(warning);
+        }
+        let term = graphics.layout_term(cell_size::term_size(
+            ctx.term_cols.min(u32::MAX as usize) as u32,
+            paged::pipe_rows(ctx.term_rows),
+        ));
+        let render = render_shared_image_window(
+            image,
+            self.image_config,
+            RenderArgs {
+                graphics,
+                term,
+                zoom: crate::viewer::image_render::ZoomLevel::default(),
+                scroll_x: 0,
+                scroll_y: scroll.min(u32::MAX as usize) as u32,
+                style_mode: ctx.peek_theme.style_mode,
+                text_overlay: false,
+            },
+        );
+        Ok(Window {
+            bitmap: render.bitmap,
+            lines: render.lines,
+            total: render.effective_rows as usize,
+        })
     }
 
     fn pre_handle(&mut self, action: Action) -> Option<Handled> {
@@ -138,7 +178,26 @@ impl PagedText for EpubReader {
         // auto-invalidates any cover-rendered chapter on next access.
         // Text-only chapters are unaffected but still re-render (cheap),
         // which keeps the implementation uniform.
-        cycle_image_config(action, &mut self.image_config)
+        let handled = cycle_image_config(action, &mut self.image_config)?;
+        Some(if action.is_rotation() {
+            Handled::YesResetScroll
+        } else {
+            handled
+        })
+    }
+
+    fn status_segments(
+        &self,
+        theme: &peek_theme::PeekTheme,
+    ) -> Vec<(String, syntect::highlighting::Color)> {
+        if self.image_config.rotation.degrees() == 0 {
+            Vec::new()
+        } else {
+            vec![(
+                format!("{}°", self.image_config.rotation.degrees()),
+                theme.label,
+            )]
+        }
     }
 
     fn take_warnings(&mut self) -> Vec<String> {
@@ -146,30 +205,34 @@ impl PagedText for EpubReader {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_chapter(
     source: &InputSource,
     chapters: &[Chapter],
-    image_config: ImageConfig,
     idx: usize,
     width: usize,
-    rows: usize,
     style_mode: StyleMode,
     warnings: &mut Vec<String>,
-) -> Result<Vec<String>> {
+    cover: &mut Option<(String, Arc<image::DynamicImage>)>,
+) -> Result<TextPage> {
     let chapter = chapters[idx].clone();
     let mut zip = match package::open_zip(source) {
         Ok(z) => z,
         Err(e) => {
             warnings.push(format!("chapter {}: {e:#}", idx + 1));
-            return Ok(vec![format!("[chapter {} unavailable]", idx + 1)]);
+            return Ok(TextPage::Text(vec![format!(
+                "[chapter {} unavailable]",
+                idx + 1
+            )]));
         }
     };
     let raw_bytes = match package::read_entry(&mut zip, &chapter.full_path) {
         Ok(b) => b,
         Err(e) => {
             warnings.push(format!("chapter {}: {e:#}", idx + 1));
-            return Ok(vec![format!("[chapter {} unavailable]", idx + 1)]);
+            return Ok(TextPage::Text(vec![format!(
+                "[chapter {} unavailable]",
+                idx + 1
+            )]));
         }
     };
     let raw_html = std::str::from_utf8(&raw_bytes).unwrap_or("");
@@ -179,25 +242,26 @@ fn render_chapter(
 
     let non_empty = text_lines.iter().filter(|l| !l.trim().is_empty()).count();
     if non_empty > COVER_LIKE_LINE_THRESHOLD {
-        return Ok(text_lines);
+        return Ok(TextPage::Text(text_lines));
     }
     let Some(img_src) = first_img_src(raw_html) else {
-        return Ok(text_lines);
+        return Ok(TextPage::Text(text_lines));
     };
     let chapter_dir = parent_dir(&chapter.full_path);
     let img_path = resolve_relative(chapter_dir, &img_src);
-    match render_inline_image(
-        &mut zip,
-        &img_path,
-        image_config,
-        style_mode,
-        width as u32,
-        rows,
-    ) {
-        Ok(img_lines) => Ok(img_lines),
+    if cover.as_ref().is_some_and(|(path, _)| path == &img_path) {
+        return Ok(TextPage::Image(img_path));
+    }
+    let decoded = package::read_entry(&mut zip, &img_path)
+        .and_then(|bytes| Ok(image::load_from_memory(&bytes)?));
+    match decoded {
+        Ok(image) => {
+            *cover = Some((img_path.clone(), Arc::new(image)));
+            Ok(TextPage::Image(img_path))
+        }
         Err(e) => {
             warnings.push(format!("chapter {} image {img_path}: {e:#}", idx + 1));
-            Ok(text_lines)
+            Ok(TextPage::Text(text_lines))
         }
     }
 }
@@ -416,29 +480,6 @@ fn resolve_relative(dir: &str, href: &str) -> String {
     parts.join("/")
 }
 
-// ---------------------------------------------------------------------------
-// Inline image rendering
-// ---------------------------------------------------------------------------
-
-fn render_inline_image(
-    zip: &mut zip::ZipArchive<Box<dyn crate::types::archive::reader::ReadSeek>>,
-    path: &str,
-    base_config: ImageConfig,
-    style_mode: StyleMode,
-    term_cols: u32,
-    term_rows: usize,
-) -> Result<Vec<String>> {
-    let bytes = package::read_entry(zip, path)?;
-    let img = image::load_from_memory(&bytes)?;
-    let mut config = base_config;
-    config.style_mode = style_mode;
-    let term = cell_size::term_size(term_cols, paged::pipe_rows(term_rows));
-    let prep = prepare_decoded(img, &config, term);
-    let window = GridWindow::full(prep.cols, prep.rows);
-    let lines = image_render::render_prepared(&prep, &config, window);
-    Ok(lines)
-}
-
 #[cfg(test)]
 mod tests {
     use peek_theme::{PeekTheme, PeekThemeName, StyleMode, ThemeManager};
@@ -457,6 +498,7 @@ mod tests {
 
     fn image_config() -> ImageConfig {
         ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),
@@ -484,6 +526,7 @@ mod tests {
 
     fn make_ctx<'a>(file_info: &'a FileInfo, peek_theme: &'a PeekTheme) -> RenderCtx<'a> {
         RenderCtx {
+            graphics: Default::default(),
             file_info,
             theme_name: PeekThemeName::IdeaDark,
             peek_theme,
@@ -491,6 +534,79 @@ mod tests {
             term_cols: 80,
             term_rows: 40,
         }
+    }
+
+    #[test]
+    fn native_cover_fallback_navigation_and_rotation() {
+        let source = epub_fixture();
+        let pkg = package::open(&source).unwrap();
+        let mut config = image_config();
+        config.mode = ImageMode::Auto;
+        let mut mode = EpubReader::into_mode(source, config, pkg);
+        let file_info = synthetic_file_info();
+        let tm = ThemeManager::new(PeekThemeName::IdeaDark, StyleMode::TrueColor);
+        let mut ctx = make_ctx(&file_info, tm.peek_theme());
+        for protocol in [ImageMode::Kitty, ImageMode::Sixel, ImageMode::Iterm2] {
+            ctx.graphics = crate::viewer::image_render::GraphicsCapabilities {
+                preferred: Some(protocol),
+                kitty: true,
+                sixel: true,
+                iterm2: true,
+                cell_width: 8,
+                cell_height: 16,
+            };
+            let win = mode.render_window(&ctx, 0, 40).unwrap();
+            let bitmap = win.bitmap.unwrap();
+            assert_eq!(bitmap.protocol, protocol);
+            assert!(bitmap.width > 0 && bitmap.height > 0);
+            assert_eq!(mode.total_lines(), Some(win.total));
+        }
+        mode.handle(Action::RotateClockwise);
+        let rotated = mode.render_window(&ctx, 0, 40).unwrap().bitmap.unwrap();
+        assert!(rotated.width > rotated.height);
+        mode.handle(Action::RotateCounterclockwise);
+        let _ = mode.render_window(&ctx, 0, 40).unwrap();
+        mode.handle(Action::Next);
+        let text = mode.render_window(&ctx, 0, 40).unwrap();
+        assert!(text.bitmap.is_none());
+        assert!(!text.lines.is_empty());
+        mode.handle(Action::Prev);
+        assert!(mode.render_window(&ctx, 0, 40).unwrap().bitmap.is_some());
+        let capped = ctx.capped_for_image_pipe();
+        let glyphs = mode.render_window(&capped, 0, 30).unwrap();
+        assert!(glyphs.bitmap.is_none());
+        assert!(!glyphs.lines.is_empty());
+        ctx.graphics = Default::default();
+        assert!(mode.render_window(&ctx, 0, 40).unwrap().bitmap.is_none());
+    }
+
+    #[test]
+    fn cover_config_changes_reuse_decoded_pixels() {
+        let source = epub_fixture();
+        let pkg = package::open(&source).unwrap();
+        let mut reader = EpubReader {
+            source,
+            image_config: image_config(),
+            chapters: pkg.chapters,
+            warnings: Vec::new(),
+            cover: None,
+        };
+        let info = synthetic_file_info();
+        let tm = ThemeManager::new(PeekThemeName::IdeaDark, StyleMode::TrueColor);
+        let ctx = make_ctx(&info, tm.peek_theme());
+        assert!(matches!(
+            reader.render_page(0, &ctx).unwrap(),
+            TextPage::Image(_)
+        ));
+        let original = Arc::clone(&reader.cover.as_ref().unwrap().1);
+        reader.image_config.rotation = crate::viewer::image_render::Rotation::Deg90;
+        reader.image_config.fit = FitMode::FitWidth;
+        reader.image_config.mode = ImageMode::Ascii;
+        assert!(matches!(
+            reader.render_page(0, &ctx).unwrap(),
+            TextPage::Image(_)
+        ));
+        assert!(Arc::ptr_eq(&original, &reader.cover.as_ref().unwrap().1));
     }
 
     /// End-to-end through the shared `PagedTextReadMode` shell: the EPUB

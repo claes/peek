@@ -29,6 +29,14 @@ use crate::viewer::modes::{
 use crate::viewer::search::{self, SearchQuery, SearchState, SearchTarget};
 use crate::viewer::ui::{Action, HelpEntry};
 
+/// A text page or an existing image-only page. Image identifiers are opaque
+/// to the shell; decoded pixels stay with the reader rather than accumulating
+/// in the per-page text cache.
+pub enum TextPage {
+    Text(Vec<String>),
+    Image(String),
+}
+
 /// The per-reader seam under [`PagedTextReadMode`]: turn a page index into
 /// rendered lines, plus the small bits of identity (cache key, status
 /// noun, extra help) that vary between readers.
@@ -55,8 +63,18 @@ pub trait PagedText {
     /// Build the current cache key from the live render context.
     fn cache_key(&self, ctx: &RenderCtx) -> Self::Key;
 
-    /// Render page `idx` to lines. Called only on a cache miss.
-    fn render_page(&mut self, idx: usize, ctx: &RenderCtx) -> Result<Vec<String>>;
+    /// Classify and render page `idx`. Called only on a cache miss.
+    fn render_page(&mut self, idx: usize, ctx: &RenderCtx) -> Result<TextPage>;
+
+    /// Render an image-only page through the reader's shared image pipeline.
+    fn render_image(
+        &mut self,
+        _resource: &str,
+        _ctx: &RenderCtx,
+        _scroll: usize,
+    ) -> Result<Window> {
+        anyhow::bail!("reader does not support image pages")
+    }
 
     /// Pre-`handle` hook for reader-specific keys (EPUB's image-config
     /// cycle). `Some(_)` consumes the action before the shared n/p +
@@ -65,16 +83,21 @@ pub trait PagedText {
         None
     }
 
+    /// Reader-specific status, such as the rotation of an EPUB cover image.
+    fn status_segments(&self, _theme: &PeekTheme) -> Vec<(String, Color)> {
+        Vec::new()
+    }
+
     /// Drain warnings accumulated during rendering. Default: none.
     fn take_warnings(&mut self) -> Vec<String> {
         Vec::new()
     }
 }
 
-/// One cached page render: the key that produced it and the lines.
+/// One cached page: text lines or an image resource identifier.
 struct PageCache<K> {
     key: K,
-    lines: Vec<String>,
+    page: TextPage,
 }
 
 /// Shared paged-text read mode. Generic over the [`PagedText`] reader
@@ -87,6 +110,7 @@ pub struct PagedTextReadMode<R: PagedText> {
     /// on a page step or resize — both change the line set the match
     /// indices point into.
     search: Option<SearchState>,
+    image_total: Option<usize>,
 }
 
 impl<R: PagedText> PagedTextReadMode<R> {
@@ -99,12 +123,13 @@ impl<R: PagedText> PagedTextReadMode<R> {
             current: 0,
             cache,
             search: None,
+            image_total: None,
         }
     }
 
-    fn ensure_rendered(&mut self, ctx: &RenderCtx) -> Result<&[String]> {
+    fn ensure_rendered(&mut self, ctx: &RenderCtx) -> Result<()> {
         if self.cache.is_empty() {
-            return Ok(&[]);
+            return Ok(());
         }
         let idx = self.current;
         let key = self.inner.cache_key(ctx);
@@ -112,10 +137,10 @@ impl<R: PagedText> PagedTextReadMode<R> {
         if stale {
             // `render_page` borrows `inner`, finishing before the cache
             // store — no disjoint-borrow split needed.
-            let lines = self.inner.render_page(idx, ctx)?;
-            self.cache[idx] = Some(PageCache { key, lines });
+            let page = self.inner.render_page(idx, ctx)?;
+            self.cache[idx] = Some(PageCache { key, page });
         }
-        Ok(&self.cache[idx].as_ref().expect("cache populated").lines)
+        Ok(())
     }
 }
 
@@ -133,18 +158,42 @@ impl<R: PagedText> Mode for PagedTextReadMode<R> {
     }
 
     fn render_window(&mut self, ctx: &RenderCtx, scroll: usize, rows: usize) -> Result<Window> {
-        let lines = self.ensure_rendered(ctx)?;
+        self.ensure_rendered(ctx)?;
+        let page = self
+            .cache
+            .get(self.current)
+            .and_then(|c| c.as_ref())
+            .map(|c| &c.page);
+        if let Some(TextPage::Image(resource)) = page {
+            let window = self.inner.render_image(resource, ctx, scroll)?;
+            self.image_total = Some(window.total);
+            return Ok(window);
+        }
+        self.image_total = None;
+        let lines = match page {
+            Some(TextPage::Text(lines)) => lines.as_slice(),
+            _ => &[],
+        };
         let total = lines.len();
         let mut win = slice_window(lines, scroll, rows);
         search::overlay_window(&mut win, scroll, self.search.as_ref(), ctx.peek_theme);
-        Ok(Window { lines: win, total })
+        Ok(Window {
+            bitmap: None,
+            lines: win,
+            total,
+        })
     }
 
     fn total_lines(&self) -> Option<usize> {
-        self.cache
-            .get(self.current)
-            .and_then(|c| c.as_ref())
-            .map(|c| c.lines.len())
+        self.image_total.or_else(|| {
+            self.cache
+                .get(self.current)
+                .and_then(|c| c.as_ref())
+                .and_then(|c| match &c.page {
+                    TextPage::Text(lines) => Some(lines.len()),
+                    TextPage::Image(_) => None,
+                })
+        })
     }
 
     /// Print mode walks every page in order, separating each with a blank
@@ -156,9 +205,22 @@ impl<R: PagedText> Mode for PagedTextReadMode<R> {
         let saved = self.current;
         let res = pipe_walk_pages(out, total, |i, out| {
             self.current = i;
-            let lines = self.ensure_rendered(ctx)?;
-            for line in lines {
-                out.write_line(line)?;
+            self.ensure_rendered(ctx)?;
+            if let Some(cached) = &self.cache[i] {
+                match &cached.page {
+                    TextPage::Text(lines) => {
+                        for line in lines {
+                            out.write_line(line)?;
+                        }
+                    }
+                    TextPage::Image(resource) => {
+                        let capped = ctx.capped_for_image_pipe();
+                        let window = self.inner.render_image(resource, &capped, 0)?;
+                        for line in &window.lines {
+                            out.write_line(line)?;
+                        }
+                    }
+                }
             }
             Ok(())
         });
@@ -171,6 +233,7 @@ impl<R: PagedText> Mode for PagedTextReadMode<R> {
     }
 
     fn handle(&mut self, action: Action) -> Handled {
+        self.image_total = None;
         // Esc clears an active search before falling through to global back.
         if action == Action::Back && self.search.is_some() {
             self.search = None;
@@ -215,6 +278,7 @@ impl<R: PagedText> Mode for PagedTextReadMode<R> {
             ),
             theme.muted,
         )];
+        segs.extend(self.inner.status_segments(theme));
         if let Some(search) = &self.search {
             segs.push(search.status_segment(theme));
         }
@@ -243,7 +307,10 @@ impl<R: PagedText> Mode for PagedTextReadMode<R> {
             .cache
             .get(self.current)
             .and_then(|c| c.as_ref())
-            .map(|c| c.lines.as_slice())
+            .and_then(|c| match &c.page {
+                TextPage::Text(lines) => Some(lines.as_slice()),
+                TextPage::Image(_) => None,
+            })
             .unwrap_or(&[]);
         apply_search(&mut self.search, lines.iter(), query)
     }

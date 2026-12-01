@@ -203,3 +203,169 @@ impl Registry {
         }
     }
 }
+
+#[cfg(test)]
+mod graphics_tests {
+    use clap::Parser;
+    use peek_foundation::info::{FileInfo, NoExtras, RenderOptions};
+    use peek_foundation::viewer::image_render::{GraphicsCapabilities, ImageMode};
+    use peek_foundation::viewer::modes::{ModeId, RenderCtx};
+    use peek_foundation::viewer::ui::Action;
+    use peek_theme::StyleMode;
+
+    use super::*;
+    use crate::Args;
+
+    #[test]
+    fn static_bitmap_consumers_share_native_output_and_glyph_fallback() {
+        for path in [
+            "test-images/clover.png",
+            "test-images/calendar.svg",
+            "test-audio/sample-tagged.mp3",
+            "test-books/sample-pages.cbz",
+            "test-data/sample.key",
+            "test-images/tropical-jungle-rgbpreview.eps",
+            "test-data/fonts/sacramento/Sacramento-Regular.ttf",
+            "test-books/frankenstein.epub",
+        ] {
+            let args = Args::parse_from(["peek", "--no-svg-anim", path]);
+            let registry = Registry::new(&args.compose_opts()).expect("registry");
+            let source =
+                InputSource::File(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path));
+            let detected = peek_detect::detect::detect(&source).expect("detect fixture");
+            let mut modes = registry.compose_modes(&source, &detected).expect("compose");
+            let mode = modes
+                .iter_mut()
+                .find(|m| matches!(m.id(), ModeId::ImageRender | ModeId::Rendered))
+                .expect(path);
+            let info = FileInfo {
+                file_name: path.into(),
+                path: path.into(),
+                size_bytes: 0,
+                mimes: vec![],
+                warnings: vec![],
+                modified: None,
+                created: None,
+                permissions: None,
+                compression: None,
+                extras: Box::new(NoExtras),
+            };
+            let mut ctx = RenderCtx {
+                file_info: &info,
+                theme_name: registry.theme_name(),
+                peek_theme: registry.peek_theme(),
+                render_opts: RenderOptions::default(),
+                term_cols: 30,
+                term_rows: 12,
+                graphics: GraphicsCapabilities {
+                    preferred: Some(ImageMode::Kitty),
+                    kitty: true,
+                    cell_width: 8,
+                    cell_height: 16,
+                    ..Default::default()
+                },
+            };
+            let window = mode.render_window(&ctx, 0, 12).expect(path);
+            let bitmap = window.bitmap.expect(path);
+            assert!(bitmap.cols <= 30 && bitmap.rows <= 12, "{path}: viewport");
+            assert_eq!(
+                bitmap.rgba.len(),
+                (bitmap.width * bitmap.height * 4) as usize
+            );
+            if path == "test-images/clover.png" {
+                // Changing font metrics can preserve the cell grid while
+                // changing image layout. The prepared cache must reflow.
+                ctx.graphics.cell_height = 24;
+                let reflowed = mode
+                    .render_window(&ctx, 0, 12)
+                    .expect("new cell aspect")
+                    .bitmap
+                    .expect("pixels");
+                assert_ne!((bitmap.cols, bitmap.rows), (reflowed.cols, reflowed.rows));
+                ctx.graphics.cell_height = 16;
+            }
+            mode.handle(Action::ZoomIn);
+            let zoomed = mode.render_window(&ctx, 0, 12).expect("zoom");
+            assert!(zoomed.bitmap.is_some(), "{path}: native zoom");
+            ctx.graphics = Default::default();
+            let fallback = mode.render_window(&ctx, 0, 12).expect("fallback");
+            assert!(
+                fallback.bitmap.is_none() && !fallback.lines.is_empty(),
+                "{path}: glyph fallback"
+            );
+        }
+    }
+
+    #[test]
+    fn animations_use_native_graphics_and_keep_glyph_fallback() {
+        for path in [
+            "test-images/lightning.gif",
+            "test-images/rickroll.webp",
+            "test-images/loader-dots.svg",
+        ] {
+            let render = |request: &str, supported: bool| {
+                let args = Args::parse_from(["peek", "--image-mode", request, path]);
+                let registry = Registry::new(&args.compose_opts()).expect("registry");
+                let source =
+                    InputSource::File(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path));
+                let detected = peek_detect::detect::detect(&source).expect("detect");
+                let mut modes = registry.compose_modes(&source, &detected).expect("compose");
+                let mode = modes
+                    .iter_mut()
+                    .find(|m| m.id() == ModeId::Animation)
+                    .expect("animation");
+                let info = FileInfo {
+                    file_name: path.into(),
+                    path: path.into(),
+                    size_bytes: 0,
+                    mimes: vec![],
+                    warnings: vec![],
+                    modified: None,
+                    created: None,
+                    permissions: None,
+                    compression: None,
+                    extras: Box::new(NoExtras),
+                };
+                let ctx = RenderCtx {
+                    file_info: &info,
+                    theme_name: registry.theme_name(),
+                    peek_theme: registry.peek_theme(),
+                    render_opts: RenderOptions::default(),
+                    term_cols: 20,
+                    term_rows: 10,
+                    graphics: GraphicsCapabilities {
+                        preferred: Some(ImageMode::Kitty),
+                        kitty: supported,
+                        ..Default::default()
+                    },
+                };
+                mode.render_window(&ctx, 0, 10).expect("frame")
+            };
+            let glyphs = render("full", true);
+            let native = render("kitty", true);
+            assert!(native.bitmap.is_some(), "{path}: native frame");
+            assert!(glyphs.bitmap.is_none());
+            let fallback = render("kitty", false);
+            assert!(fallback.bitmap.is_none());
+            assert_eq!(fallback.lines, glyphs.lines, "{path}: glyph fallback");
+        }
+    }
+
+    #[test]
+    fn explicit_glyph_modes_ignore_native_capabilities() {
+        let caps = GraphicsCapabilities {
+            preferred: Some(ImageMode::Kitty),
+            kitty: true,
+            ..Default::default()
+        };
+        for mode in [
+            ImageMode::Full,
+            ImageMode::Block,
+            ImageMode::Geo,
+            ImageMode::Ascii,
+            ImageMode::Contour,
+        ] {
+            assert_eq!(caps.resolve(mode, StyleMode::TrueColor), mode);
+        }
+    }
+}

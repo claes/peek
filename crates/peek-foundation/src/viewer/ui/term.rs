@@ -21,9 +21,8 @@ pub fn with_alternate_screen(f: impl FnOnce(&mut io::Stdout) -> Result<()>) -> R
         cursor::MoveTo(0, 0),
         cursor::Hide,
     )?;
-    terminal::enable_raw_mode()?;
-
     let _guard = TerminalGuard;
+    terminal::enable_raw_mode()?;
     f(&mut stdout)
 }
 

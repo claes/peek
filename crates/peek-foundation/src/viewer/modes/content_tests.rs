@@ -58,6 +58,7 @@ fn rust_fixture() -> InputSource {
 
 fn make_ctx<'a>(file_info: &'a crate::info::FileInfo, peek_theme: &'a PeekTheme) -> RenderCtx<'a> {
     RenderCtx {
+        graphics: Default::default(),
         file_info,
         theme_name: PeekThemeName::IdeaDark,
         peek_theme,

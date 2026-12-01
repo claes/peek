@@ -12,6 +12,8 @@
 | `--color`        | `-C`  | Output color encoding: `auto`, `truecolor`, `256`, `16`, `grayscale`, or `plain`. Default `auto`. See [Color modes](./viewer/colors.md).                    |
 | `--language`     | `-L`  | Force the syntax language.                                                                                                                                  |
 | `--width`        | `-w`  | Image rendering width in characters. `0` fits the terminal. Capped at 2048. Default `0`.                                                                    |
+| `--fit`          |       | Initial image fit: `contain`, `width`, or `height`. Append `-smart` to trim PDF margins. Defaults to `width` for PDF and `contain` for other images.        |
+| `--rotate`       |       | Initial image rotation in degrees. Signed multiples of 90. Positive turns clockwise, negative turns counterclockwise. Default `0`.                          |
 | `--image-mode`   | `-m`  | Image render mode: `full`, `block`, `geo`, `ascii`, or `contour`. Default `full`.                                                                           |
 | `--background`   |       | Background behind image transparency: `auto`, `black`, `white`, or `checkerboard` (alias `checker`). Default `auto`.                                        |
 | `--margin`       |       | Image margin in transparent pixels. Default `0`.                                                                                                            |

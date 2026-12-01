@@ -5,10 +5,9 @@
 //! visible viewport is the terminal-sized window into that effective
 //! grid, so panning scales linearly with zoom.
 //!
-//! Rendering at zoom > 1 must crop the visible pixel ROI from the
-//! native-resolution source and rescale only that ROI to viewport
-//! pixels — never resize the full effective grid, which would blow
-//! memory quadratically with zoom.
+//! Bitmap sources crop and rescale only the visible region. PDF native
+//! views render that region directly. Neither path allocates the full
+//! effective grid, which would grow quadratically with zoom.
 
 use std::cmp::Ordering;
 

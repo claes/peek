@@ -340,6 +340,7 @@ fn pipe_render_ctx<'a>(
     args: &Args,
 ) -> viewer::modes::RenderCtx<'a> {
     viewer::modes::RenderCtx {
+        graphics: Default::default(),
         file_info,
         theme_name: viewers.theme_name(),
         peek_theme: viewers.peek_theme(),

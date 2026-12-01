@@ -7,8 +7,8 @@
 //! some tmux versions report 0 there, in which case we fall back to the
 //! conventional 1:2 cell aspect (cell twice as tall as wide).
 //!
-//! Result is cached on first call: terminals don't change cell sizes
-//! mid-run, and re-querying on every render would be wasted ioctl calls.
+//! Re-read pixel metrics when laying out a view so font changes preserve
+//! aspect. A CLI override stays fixed for the session.
 
 use std::sync::OnceLock;
 
@@ -25,11 +25,9 @@ const DEFAULT_ASPECT: f64 = 2.0;
 const ASPECT_MIN: f64 = 1.0;
 const ASPECT_MAX: f64 = 4.0;
 
-/// Cell aspect (height / width) for the current terminal. Cached on
-/// first read; an explicit user override stored via [`set_override`]
-/// wins over auto-detection and the default fallback.
+/// Current cell aspect. An explicit [`set_override`] wins over detection.
 pub fn cell_aspect_h_over_w() -> f64 {
-    *CACHE.get_or_init(detect_or_default)
+    OVERRIDE.get().copied().unwrap_or_else(detect_or_default)
 }
 
 /// Assemble a [`TermSize`] for a `cols × rows` character grid, filling
@@ -52,10 +50,14 @@ pub fn set_override(aspect: f64) {
     if !(ASPECT_MIN..=ASPECT_MAX).contains(&aspect) {
         return;
     }
-    let _ = CACHE.set(aspect);
+    let _ = OVERRIDE.set(aspect);
 }
 
-static CACHE: OnceLock<f64> = OnceLock::new();
+pub(crate) fn has_override() -> bool {
+    OVERRIDE.get().is_some()
+}
+
+static OVERRIDE: OnceLock<f64> = OnceLock::new();
 
 fn detect_or_default() -> f64 {
     let Ok(ws) = crossterm::terminal::window_size() else {

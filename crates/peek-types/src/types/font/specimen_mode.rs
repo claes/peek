@@ -1,5 +1,5 @@
 //! Font specimen view: rasterise a hard-coded sample sentence through
-//! the font, then route the resulting image through the standard ASCII
+//! the font, then route the resulting bitmap through the shared image
 //! pipeline. Reuses [`ImageView`] for the cycleable image-config +
 //! pan state, mirroring the structure of `ImageRenderMode` — the only
 //! divergent piece is the source: a pre-decoded `DynamicImage` produced
@@ -30,22 +30,28 @@ use crate::viewer::ui::{Action, HelpEntry};
 /// / margin invalidate) matches the static image view.
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct CacheKey {
+    rotation: crate::viewer::image_render::Rotation,
     term_cols: u32,
     term_rows: u32,
+    cell_aspect: u64,
     margin: u32,
     bg: Background,
     ascii: bool,
+    native: bool,
     fit: FitMode,
 }
 
 impl CacheKey {
     fn build(config: &ImageConfig, term: TermSize) -> Self {
         Self {
+            rotation: config.rotation,
             term_cols: term.cols,
             term_rows: term.rows,
+            cell_aspect: term.cell_h_over_w.to_bits(),
             margin: config.margin,
             bg: config.background,
             ascii: matches!(config.mode, ImageMode::Ascii),
+            native: config.mode.is_native(),
             fit: config.fit,
         }
     }
@@ -66,6 +72,7 @@ const SPECIMEN_ACTIONS: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ScrollLeft, Action::ScrollRight],
         "Scroll left / right (FitHeight)",
@@ -79,6 +86,7 @@ const SPECIMEN_ACTIONS_WITH_FACE_CYCLE: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ScrollLeft, Action::ScrollRight],
         "Scroll left / right (FitHeight)",
@@ -139,7 +147,8 @@ impl SpecimenMode {
     fn ensure_prepared(&mut self, key: CacheKey, term: TermSize) {
         let stale = self.cache.as_ref().map(|c| c.key != key).unwrap_or(true);
         if stale {
-            let prep = render::prepare_decoded(self.decoded.clone(), &self.view.config, term);
+            let config = self.view.render_config();
+            let prep = render::prepare_decoded(self.decoded.clone(), &config, term);
             self.cache = Some(CachedFrame { key, prep });
         }
     }
@@ -200,10 +209,15 @@ impl Mode for SpecimenMode {
     fn render_window(&mut self, ctx: &RenderCtx, _scroll: usize, _rows: usize) -> Result<Window> {
         let term = self.view.prepare_term(ctx);
         self.ensure_decoded_for_zoom(self.view.zoom().factor());
-        let key = CacheKey::build(&self.view.config, term);
+        let config = self.view.render_config();
+        let key = CacheKey::build(&config, term);
         self.ensure_prepared(key, term);
         let prep = &self.cache.as_ref().expect("populated above").prep;
         Ok(self.view.render_prepared(prep, term))
+    }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.view.take_warnings()
     }
 
     fn rerender_on_resize(&self) -> bool {

@@ -1,5 +1,9 @@
 # PDF and Adobe Illustrator
 
+PDF pages use native terminal graphics in `auto` mode when supported. The reconstructed-text overlay
+temporarily uses glyph rendering. Turning the overlay off restores native graphics. The separate
+text view is unchanged.
+
 peek opens `.pdf` files with [Pdfium](https://pdfium.googlesource.com/pdfium/), the PDF library from
 Google. peek loads Pdfium at run time from the `libpdfium.*` file that ships with peek, so you don't
 need to install it on your system.
@@ -18,13 +22,48 @@ To cycle through the modes, press Tab.
 ### Read
 
 **Read** is the default mode. It shows a paged image render. peek rasterizes each page with Pdfium
-and renders it as ASCII through the shared image pipeline.
+and displays it through the shared image pipeline, using native graphics when supported.
 
 - To step to the next or previous page, press `n` or `p`. The status line shows `page X/Y`.
 - To zoom and pan, use the standard keys. For details, see [Zoom and pan](../viewer/zoom-pan.md).
 
-peek caches each rendered page by terminal size and render settings. When you resize the terminal or
-cycle the image mode, peek renders only the visible page again.
+To cycle fit modes, press `f`: `Contain`, `ContainSmart`, `FitWidth`, `FitWidthSmart`, `FitHeight`,
+and `FitHeightSmart`. The default is `FitWidth`. Ordinary modes fit the whole page. Smart variants
+fit its visible content with a small safety margin. Width fitting allows vertical scrolling, height
+fitting allows horizontal scrolling, and containment shows the entire fitted area. Changing fit
+resets zoom and scrolling.
+
+To rotate a page, press `r` clockwise or `R` counterclockwise. Rotation persists across the
+document. Use `--rotate -90` to start with a counterclockwise turn. Ordinary and smart fit modes use
+the rotated page dimensions. Rotating resets additional zoom and scrolling. The reconstructed-text
+overlay is temporarily hidden while rotation is nonzero and returns at 0° if enabled. The extracted
+text view stays unchanged.
+
+To select the initial fit, use `--fit`, for example:
+
+```sh
+peek book.pdf --fit width-smart
+```
+
+The option values are `contain`, `contain-smart`, `width`, `width-smart`, `height`, and
+`height-smart`. Smart modes detect text, figures, and annotations in a small page preview, including
+scanned pages. They trim near-white outer margins and retain isolated notes and page numbers.
+Colored backgrounds, scan borders, and full-page artwork can prevent trimming. Very faint marks can
+escape detection. Blank pages and failed detection use the whole page. Bounds are cached per page.
+The first smart view needs an extra render, but scrolling and resizing reuse the detected bounds
+while cached. PDF text extraction is unchanged. Printed output keeps containment but applies smart
+trimming when selected.
+
+Native views render at terminal pixel resolution. In Kitty, vertical scrolling reuses an uploaded
+image band when possible. Movement inside that band changes the displayed rows without rendering or
+uploading pixels again. Reaching a band boundary prepares a replacement while the old image remains
+visible. Bands use up to two screen heights. Pixel and memory limits can reduce the band height.
+Preparing extra rows can make page changes slower.
+
+peek keeps prepared viewports and bands in memory-limited caches. Changing the page, zoom, width,
+terminal size, or rendering settings selects a different cached image or prepares a new one. Pages
+beyond the cache budgets render again when revisited. Automatic and checkerboard backgrounds with
+outer margins use individual viewports to preserve their background behavior.
 
 To turn the **reconstructed-text overlay** on or off, press `o`. The overlay writes the real words
 from the PDF's text layer over the rendered glyph cells, at their positions on the page. When you

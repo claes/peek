@@ -116,23 +116,64 @@ impl Doc {
         self.inner.document.pages().len() as usize
     }
 
-    /// Render page `idx` to an RGBA image at the given target width.
-    /// Height is auto-scaled by Pdfium to preserve the page's native
-    /// aspect ratio — the downstream image pipeline then resizes the
-    /// bitmap to the terminal cell grid.
-    pub fn render_page(&self, idx: usize, width_px: u32) -> Result<DynamicImage> {
+    /// Page dimensions in PDF points, without rasterizing it.
+    pub fn page_dimensions(&self, idx: usize) -> Result<(f64, f64)> {
         let pages = self.inner.document.pages();
         let page = pages
             .get(idx as i32)
             .with_context(|| format!("page {idx} not found"))?;
+        let dimensions = (
+            f64::from(page.width().value),
+            f64::from(page.height().value),
+        );
+        anyhow::ensure!(
+            dimensions.0.is_finite()
+                && dimensions.1.is_finite()
+                && dimensions.0 > 0.0
+                && dimensions.1 > 0.0,
+            "invalid PDF page dimensions"
+        );
+        Ok(dimensions)
+    }
+
+    /// Scale page content to the target width while preserving its aspect
+    /// ratio within integer pixel rounding. The source pixel limit can
+    /// reduce both dimensions before Pdfium allocates the bitmap.
+    pub fn render_page(&self, idx: usize, width_px: u32) -> Result<DynamicImage> {
+        let _timing = crate::viewer::profile::PdfTimer::start("rasterize");
+        let pages = self.inner.document.pages();
+        let page = pages
+            .get(idx as i32)
+            .with_context(|| format!("page {idx} not found"))?;
+        let (width, height) = raster_dimensions(
+            f64::from(page.width().value),
+            f64::from(page.height().value),
+            width_px,
+        )?;
         let config = PdfRenderConfig::new()
-            .set_target_width(width_px as i32)
+            // Fixed sizes only change the canvas and leave content at 1:1.
+            // Target sizes scale the content into the bounded canvas.
+            .set_target_size(width as i32, height as i32)
             .render_form_data(false)
             .render_annotations(true);
         let bitmap = page
             .render_with_config(&config)
             .context("pdfium render failed")?;
         bitmap.as_image().context("pdfium bitmap → image failed")
+    }
+
+    /// Rasterize only the visible native viewport, without a whole-page bitmap.
+    pub(super) fn render_viewport(
+        &self,
+        idx: usize,
+        viewport: super::viewport::PdfViewport,
+    ) -> Result<super::viewport::PdfRaster> {
+        let _timing = crate::viewer::profile::PdfTimer::start("rasterize_viewport");
+        let pages = self.inner.document.pages();
+        let page = pages
+            .get(idx as i32)
+            .with_context(|| format!("page {idx} not found"))?;
+        viewport.render(&page)
     }
 
     /// Whether the document has any extractable text in its first few
@@ -449,10 +490,38 @@ fn split_digits(s: &str) -> Option<(&str, &str)> {
     Some((&s[..end], &s[end..]))
 }
 
+/// Bound source pixels before Pdfium allocates its bitmap. Encoder and
+/// viewport buffers have separate limits.
+pub(crate) fn raster_dimensions(
+    page_width: f64,
+    page_height: f64,
+    width: u32,
+) -> Result<(u32, u32)> {
+    const MAX_PIXELS: u64 = 32_000_000;
+    anyhow::ensure!(
+        page_width.is_finite() && page_height.is_finite() && page_width > 0.0 && page_height > 0.0,
+        "invalid PDF page dimensions"
+    );
+    let width = width.clamp(1, 4096) as f64;
+    let height = (width * page_height / page_width).round().max(1.0);
+    let scale = ((MAX_PIXELS as f64 / (width * height)).sqrt())
+        .min((i32::MAX as f64 - 1.0) / height)
+        .min(1.0);
+    let mut w = (width * scale).floor().max(1.0) as u32;
+    let mut h = (height * scale).floor().max(1.0) as u32;
+    // A one-pixel minimum on an extreme axis can exceed the area estimate.
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        h = h.min((MAX_PIXELS / u64::from(w)) as u32);
+        w = w.min((MAX_PIXELS / u64::from(h.max(1))) as u32);
+    }
+    Ok((w, h))
+}
+
 /// Open a PDF from any [`InputSource`]. Bytes are pulled into memory
 /// and handed to Pdfium via `load_pdf_from_byte_vec` so the document
 /// owns the underlying buffer.
 pub fn open_doc(source: &InputSource) -> Result<Doc> {
+    let _timing = crate::viewer::profile::PdfTimer::start("document_open");
     let pdfium = pdfium()?;
     let bytes = source
         .read_bytes(peek_io::limits::Budget::BulkWalk("PDF"))
@@ -514,4 +583,349 @@ fn read_pdf_version(bytes: &[u8]) -> String {
         .take_while(|b| b.is_ascii_digit() || **b == b'.')
         .count();
     String::from_utf8_lossy(&rest[..end]).into_owned()
+}
+
+#[cfg(test)]
+pub(super) mod render_tests {
+    use image::GenericImageView;
+
+    use super::*;
+
+    /// Known content makes an oversized blank canvas distinguishable from
+    /// a correctly scaled page. Called from the single Pdfium integration test.
+    pub fn assert_source_scale() -> Doc {
+        let mut document = pdfium()
+            .expect("Pdfium")
+            .create_new_pdf()
+            .expect("document");
+        let font = document.fonts_mut().helvetica();
+        for (width, height) in [(600.0, 900.0), (900.0, 600.0)] {
+            let mut page = document
+                .pages_mut()
+                .create_page_at_end(PdfPagePaperSize::new_custom(
+                    PdfPoints::new(width),
+                    PdfPoints::new(height),
+                ))
+                .expect("page");
+            page.objects_mut()
+                .create_path_object_rect(
+                    PdfRect::new(
+                        PdfPoints::new(height * 0.2),
+                        PdfPoints::new(width * 0.15),
+                        PdfPoints::new(height * 0.8),
+                        PdfPoints::new(width * 0.85),
+                    ),
+                    None,
+                    None,
+                    Some(PdfColor::RED),
+                )
+                .expect("rectangle");
+            page.objects_mut()
+                .create_text_object(
+                    PdfPoints::new(width * 0.1),
+                    PdfPoints::new(height * 0.9),
+                    "PDF scaling regression",
+                    font,
+                    PdfPoints::new(18.0),
+                )
+                .expect("text");
+        }
+        let doc = Doc {
+            inner: Arc::new(DocInner {
+                document,
+                pdf_version: "1.7".into(),
+            }),
+        };
+        for idx in 0..2 {
+            for width in [512, 2048, 4096] {
+                let actual = doc.render_page(idx, width).expect("source raster");
+                let page = doc.inner.document.pages().get(idx as i32).expect("page");
+                let reference = page
+                    .render_with_config(
+                        &PdfRenderConfig::new()
+                            .set_target_width(width as i32)
+                            .render_form_data(false)
+                            .render_annotations(true),
+                    )
+                    .expect("reference raster")
+                    .as_image()
+                    .expect("reference image");
+                assert_eq!(actual.dimensions(), reference.dimensions());
+                let (count, bounds) = content_extent(&actual);
+                let (reference_count, reference_bounds) = content_extent(&reference);
+                let coverage = count as f64 / (128.0 * 128.0);
+                assert!(
+                    (0.40..0.45).contains(&coverage),
+                    "page {idx}, width {width}: content covers {coverage:.3} of the page"
+                );
+                assert!(
+                    count.abs_diff(reference_count) <= 128,
+                    "ink coverage changed"
+                );
+                for (actual, reference) in bounds.into_iter().zip(reference_bounds) {
+                    assert!(
+                        actual.abs_diff(reference) <= 1,
+                        "content position or scale changed"
+                    );
+                }
+            }
+        }
+        doc
+    }
+
+    pub fn assert_opacity_contract() {
+        super::super::opacity_tests::assert_rendering(pdfium().expect("Pdfium"));
+    }
+
+    /// Compare the matrix viewport against Pdfium's independent full-page
+    /// renderer, including intrinsic rotation, CropBoxes, and annotations.
+    pub fn assert_direct_regions() {
+        use super::super::viewport::PdfViewport;
+        for rotation in [
+            PdfPageRenderRotation::None,
+            PdfPageRenderRotation::Degrees90,
+            PdfPageRenderRotation::Degrees180,
+            PdfPageRenderRotation::Degrees270,
+        ] {
+            for cropped in [false, true] {
+                let mut document = pdfium()
+                    .expect("Pdfium")
+                    .create_new_pdf()
+                    .expect("document");
+                let mut page = document
+                    .pages_mut()
+                    .create_page_at_end(PdfPagePaperSize::new_custom(
+                        PdfPoints::new(200.0),
+                        PdfPoints::new(300.0),
+                    ))
+                    .expect("page");
+                page.objects_mut()
+                    .create_path_object_rect(
+                        PdfRect::new(
+                            PdfPoints::new(45.0),
+                            PdfPoints::new(30.0),
+                            PdfPoints::new(240.0),
+                            PdfPoints::new(160.0),
+                        ),
+                        None,
+                        None,
+                        Some(PdfColor::RED),
+                    )
+                    .expect("rectangle");
+                {
+                    let annotations = page.annotations_mut();
+                    let mut annotation =
+                        annotations.create_square_annotation().expect("annotation");
+                    annotation
+                        .set_bounds(PdfRect::new(
+                            PdfPoints::new(120.0),
+                            PdfPoints::new(60.0),
+                            PdfPoints::new(190.0),
+                            PdfPoints::new(120.0),
+                        ))
+                        .expect("annotation bounds");
+                    annotation
+                        .set_fill_color(PdfColor::BLUE)
+                        .expect("annotation fill");
+                    annotation
+                        .set_stroke_color(PdfColor::BLUE)
+                        .expect("annotation stroke");
+                }
+                if cropped {
+                    page.boundaries_mut()
+                        .set_crop(PdfRect::new(
+                            PdfPoints::new(30.0),
+                            PdfPoints::new(20.0),
+                            PdfPoints::new(250.0),
+                            PdfPoints::new(180.0),
+                        ))
+                        .expect("CropBox");
+                }
+                page.set_rotation(rotation);
+                let fw = (page.width().value * 2.0).round() as u32;
+                let fh = (page.height().value * 2.0).round() as u32;
+                let full = page
+                    .render_with_config(
+                        &PdfRenderConfig::new().set_target_size(fw as i32, fh as i32),
+                    )
+                    .expect("full reference")
+                    .as_image()
+                    .expect("reference image")
+                    .into_rgba8();
+                assert!(
+                    full.pixels().any(|p| p[2] > 200 && p[0] < 40),
+                    "annotation must appear"
+                );
+                assert_user_rotations(&page, &DynamicImage::ImageRgba8(full.clone()));
+                // Smart bounds are in displayed coordinates, including page
+                // rotation and CropBox translation. Compare their direct fit
+                // with a crop of the full reference, preserving annotations.
+                let dimensions = (
+                    f64::from(page.width().value),
+                    f64::from(page.height().value),
+                );
+                let full_image = DynamicImage::ImageRgba8(full.clone());
+                let bounds = super::super::viewport::ContentBounds::detect(&full_image, dimensions);
+                let expected = bounds.crop(&full_image).into_rgba8();
+                assert!(expected.width() < fw || expected.height() < fh);
+                let (w, h) = expected.dimensions();
+                let fitted = PdfViewport::fit_content(
+                    dimensions,
+                    bounds,
+                    0,
+                    crate::viewer::image_render::zoom::ZoomedView {
+                        base_cols: w,
+                        base_rows: h,
+                        term_cols: w,
+                        term_rows: h,
+                        zoom: 1.0,
+                    },
+                    (0, 0),
+                    (w, h),
+                )
+                .expect("smart projection")
+                .render(&page)
+                .expect("smart render")
+                .pixels
+                .into_rgba8();
+                assert!(
+                    fitted.pixels().any(|p| p[2] > 200 && p[0] < 40),
+                    "smart fit must retain annotations"
+                );
+                let (count, extent) = content_extent(&DynamicImage::ImageRgba8(fitted));
+                let (reference_count, reference_extent) =
+                    content_extent(&DynamicImage::ImageRgba8(expected));
+                assert!(
+                    count.abs_diff(reference_count) < reference_count / 20 + 16,
+                    "smart fit ink coverage: rotation={rotation:?}, cropped={cropped}"
+                );
+                for (actual, reference) in extent.into_iter().zip(reference_extent) {
+                    assert!(
+                        actual.abs_diff(reference) <= 2,
+                        "smart fit position: rotation={rotation:?}, cropped={cropped}"
+                    );
+                }
+                for (x, y, w, h) in [
+                    (0, 0, fw, fh),
+                    (37, 53, fw - 70, fh - 90),
+                    (fw - 1, fh - 1, 1, 1),
+                ] {
+                    let viewport = PdfViewport {
+                        size: (w, h),
+                        scale: (2.0, 2.0),
+                        offset: (-(x as f32), -(y as f32)),
+                        page_size: (fw as f32, fh as f32),
+                        content_bounds: super::super::viewport::ContentBounds::PAGE,
+                        rotation: Default::default(),
+                    };
+                    let direct = viewport.render(&page).expect("direct").pixels.into_rgba8();
+                    let expected = image::imageops::crop_imm(&full, x, y, w, h).to_image();
+                    assert!(
+                        direct.as_raw() == expected.as_raw(),
+                        "rotation={rotation:?}, cropped={cropped}, roi=({x},{y},{w},{h})"
+                    );
+                }
+                let padded = PdfViewport {
+                    size: (fw + 26, fh + 34),
+                    scale: (2.0, 2.0),
+                    offset: (13.0, 17.0),
+                    page_size: (fw as f32, fh as f32),
+                    content_bounds: super::super::viewport::ContentBounds::PAGE,
+                    rotation: Default::default(),
+                }
+                .render(&page)
+                .expect("padded")
+                .pixels
+                .into_rgba8();
+                assert_eq!(padded.get_pixel(0, 0).0, [0, 0, 0, 0]);
+                assert_eq!(padded.get_pixel(fw + 25, fh + 33).0, [0, 0, 0, 0]);
+                assert_eq!(
+                    image::imageops::crop_imm(&padded, 13, 17, fw, fh)
+                        .to_image()
+                        .as_raw(),
+                    full.as_raw()
+                );
+            }
+        }
+    }
+
+    // Sampling normalized coordinates avoids scanning millions of source
+    // pixels while still detecting content that shrinks inside its canvas.
+    fn assert_user_rotations(page: &PdfPage<'_>, reference: &DynamicImage) {
+        use super::super::viewport::{ContentBounds, PdfViewport};
+        use crate::viewer::image_render::Rotation;
+        let dimensions = (
+            f64::from(page.width().value),
+            f64::from(page.height().value),
+        );
+        for rotation in [
+            Rotation::Deg0,
+            Rotation::Deg90,
+            Rotation::Deg180,
+            Rotation::Deg270,
+        ] {
+            for bounds in [
+                ContentBounds::PAGE,
+                ContentBounds::detect(reference, dimensions),
+            ] {
+                let expected = crate::types::image::pipeline::render::rotate_pixels(
+                    bounds.crop(reference),
+                    rotation,
+                )
+                .into_rgba8();
+                let (w, h) = expected.dimensions();
+                let mut viewport = PdfViewport::fit_content(
+                    rotation.dimensions(dimensions),
+                    bounds.rotated(rotation),
+                    0,
+                    crate::viewer::image_render::zoom::ZoomedView {
+                        base_cols: w,
+                        base_rows: h,
+                        term_cols: w,
+                        term_rows: h,
+                        zoom: 1.0,
+                    },
+                    (0, 0),
+                    (w, h),
+                )
+                .expect("rotated viewport");
+                viewport.rotation = rotation;
+                let actual = viewport
+                    .render(page)
+                    .expect("rotated render")
+                    .pixels
+                    .into_rgba8();
+                let wrong = actual
+                    .pixels()
+                    .zip(expected.pixels())
+                    .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 16))
+                    .count();
+                assert!(
+                    wrong < (w as usize * h as usize / 100) + 16,
+                    "rotation={rotation:?}, bounds={bounds:?}, different pixels={wrong}"
+                );
+            }
+        }
+    }
+
+    fn content_extent(image: &DynamicImage) -> (u32, [u32; 4]) {
+        let mut count = 0;
+        let mut bounds = [128, 128, 0, 0];
+        for y in 0..128 {
+            for x in 0..128 {
+                let pixel = image.get_pixel(
+                    (2 * x + 1) * image.width() / 256,
+                    (2 * y + 1) * image.height() / 256,
+                );
+                if pixel.0[..3].iter().any(|&value| value < 200) {
+                    count += 1;
+                    bounds[0] = bounds[0].min(x);
+                    bounds[1] = bounds[1].min(y);
+                    bounds[2] = bounds[2].max(x);
+                    bounds[3] = bounds[3].max(y);
+                }
+            }
+        }
+        (count, bounds)
+    }
 }

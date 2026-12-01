@@ -1,5 +1,5 @@
 //! CBZ page renderer: decodes one image page out of the ZIP container
-//! and ASCII-renders the visible viewport through the shared image
+//! and renders native pixels or glyphs through the shared image
 //! pipeline. Plugged into the generic
 //! [`crate::viewer::paged::PagedImageMode`]. The native-resolution
 //! decoded bitmap is cached per page; each render crops only the
@@ -17,7 +17,7 @@ use image::DynamicImage;
 use peek_io::InputSource;
 
 use super::package::{self, Page};
-use crate::types::image::paged_render::render_image_window;
+use crate::types::image::paged_render::render_shared_image_window;
 use crate::types::image::pipeline::ImageConfig;
 use crate::viewer::paged::{PageRenderer, PagedRender, RenderArgs, image_placeholder};
 
@@ -56,12 +56,14 @@ impl CbzPageRenderer {
     /// on failure without poisoning the cache.
     fn decoded_source(&self, idx: usize) -> Result<Arc<DynamicImage>> {
         // Hit: promote to most-recently-used and clone out.
-        if let Some(pos) = self.decoded.borrow().iter().position(|(i, _)| *i == idx) {
+        {
             let mut cache = self.decoded.borrow_mut();
-            let entry = cache.remove(pos);
-            let img = Arc::clone(&entry.1);
-            cache.push(entry);
-            return Ok(img);
+            if let Some(pos) = cache.iter().position(|(i, _)| *i == idx) {
+                let entry = cache.remove(pos);
+                let img = Arc::clone(&entry.1);
+                cache.push(entry);
+                return Ok(img);
+            }
         }
         let page = &self.pages[idx];
         let mut zip = package::open_zip(&self.source)?;
@@ -98,7 +100,7 @@ impl PageRenderer for CbzPageRenderer {
                 ));
             }
         };
-        Ok(render_image_window(&img, config, args))
+        Ok(render_shared_image_window(img, config, args))
     }
 }
 
@@ -117,6 +119,7 @@ mod tests {
 
     fn config(fit: FitMode) -> ImageConfig {
         ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),
@@ -129,6 +132,7 @@ mod tests {
 
     fn args(zoom: ZoomLevel) -> RenderArgs {
         RenderArgs {
+            graphics: Default::default(),
             term: TermSize {
                 cols: 80,
                 rows: 40,

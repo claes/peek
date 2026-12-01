@@ -1,5 +1,8 @@
 # Audio
 
+Embedded cover art uses native terminal graphics in `auto` mode when supported. The cover view
+retains the image zoom, pan, fit, and background controls.
+
 peek shows audio metadata only. It doesn't play audio or show a waveform. The container and codec
 parameters come from a [symphonia](https://crates.io/crates/symphonia) probe. The tag fields come
 from ID3v1 and ID3v2 tags, Vorbis comments, MP4 atoms, and APE tags.

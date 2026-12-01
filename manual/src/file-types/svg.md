@@ -1,7 +1,11 @@
 # SVG
 
+Static SVG previews and animated SVG playback use native terminal graphics in `auto` mode when
+supported, with a glyph fallback. Use `--no-svg-anim` to view a static preview.
+
 SVG files (`.svg`) contain vector graphics. peek rasterizes them with
-[resvg](https://github.com/RazrFalcon/resvg) and then renders the result as ASCII art.
+[resvg](https://github.com/RazrFalcon/resvg) and displays the result through the shared image
+renderer.
 
 ![An SVG emoji rasterized and rendered as glyph-matched color art in the terminal](../img/svg-render.webp)
 
@@ -18,9 +22,15 @@ When you resize the terminal, peek renders the image again.
 peek supports CSS `@keyframes` animation. The parser collects each `@keyframes` rule and the
 `animation-*` properties in the inline styles of elements. From these, it builds one merged frame
 timeline. With `steps()` timing, each stop is one frame. With `linear` timing, peek interpolates at
-about 30 frames per second. peek rasterizes each frame when it needs it. A bounded cache keeps the
-64 most recently used frames. For an animation with up to 64 frames, playback after the first loop
-needs no new rasterizing.
+about 30 frames per second. peek rasterizes each frame when it needs it. The cache retains up to 64
+frames within a 128 MiB pixel budget. Native graphics cache finished viewport pixels with lossless
+compression when it saves memory, so a cache hit skips SVG parsing, rasterizing, resizing, and
+background blending. Encoding and terminal output still run when switching images. Large or poorly
+compressible viewports can fit fewer frames in the cache.
+
+Safe animations with one translation target also reuse parsed and shaped SVG content for new frames.
+This speeds up terminal recordings that move a strip of otherwise unchanged text. Other animations
+keep the general renderer.
 
 The animation support covers what files from tools such as `termsvg` and `asciinema-svg` use:
 `transform: translateX`, `translateY`, and `translate` with `steps()` or `linear` timing. peek finds

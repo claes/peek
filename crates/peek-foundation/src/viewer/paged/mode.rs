@@ -33,6 +33,7 @@ const EXTRA_ACTIONS: &[HelpEntry] = &[
     CYCLE_BACKGROUND_HELP,
     CYCLE_IMAGE_MODE_HELP,
     CYCLE_FIT_HELP,
+    crate::viewer::paged::ROTATION_HELP,
     (
         &[Action::ToggleTextOverlay],
         "Toggle reconstructed-text overlay",
@@ -69,6 +70,7 @@ pub struct PagedImageMode<R: PageRenderer> {
     /// Reconstructed-text overlay state (`o`). Only flippable when the
     /// renderer reports `supports_text_overlay`; stays false otherwise.
     text_overlay: bool,
+    graphics: crate::viewer::image_render::GraphicsCapabilities,
     /// Last viewport rendered into, captured at the end of
     /// `render_window`. Read by `handle` / `scroll` to compute scroll
     /// bounds and zoom anchoring without re-running the renderer.
@@ -95,6 +97,7 @@ impl<R: PageRenderer> PagedImageMode<R> {
             warnings: Vec::new(),
             pan: ZoomPanState::new(),
             text_overlay: false,
+            graphics: Default::default(),
             last_viewport_cols: 0,
             last_viewport_rows: 0,
             last_effective_cols: 0,
@@ -123,12 +126,29 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
             self.last_effective_cols = 0;
             self.last_effective_rows = 0;
             return Ok(Window {
+                bitmap: None,
                 lines: Vec::new(),
                 total: 0,
             });
         }
+        self.image_config.style_mode = ctx.peek_theme.style_mode;
+        self.graphics = if self.text_overlay {
+            Default::default()
+        } else {
+            ctx.graphics
+        };
+        if !self.text_overlay
+            && let Some(warning) = self
+                .graphics
+                .fallback_warning(self.image_config.mode, self.image_config.style_mode)
+        {
+            self.warnings.push(warning);
+        }
         let args = RenderArgs {
-            term: term_size_for(ctx.term_cols, ctx.term_rows),
+            graphics: self.graphics,
+            term: self
+                .graphics
+                .layout_term(term_size_for(ctx.term_cols, ctx.term_rows)),
             zoom: self.pan.zoom,
             scroll_x: self.pan.scroll_x,
             scroll_y: self.pan.scroll_y,
@@ -149,6 +169,7 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
         self.pan.scroll_x = self.pan.scroll_x.min(max_x);
         self.pan.scroll_y = self.pan.scroll_y.min(max_y);
         Ok(Window {
+            bitmap: render.bitmap,
             lines: render.lines,
             total: render.effective_rows as usize,
         })
@@ -193,6 +214,7 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
         let saved_current = self.current;
         let saved_pan = std::mem::replace(&mut self.pan, ZoomPanState::new());
         let args = RenderArgs {
+            graphics: Default::default(),
             term: term_size_for(ctx.term_cols, ctx.term_rows),
             zoom: self.pan.zoom,
             scroll_x: 0,
@@ -227,11 +249,28 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
             .filter(|(keys, _)| {
                 self.renderer.supports_text_overlay() || !keys.contains(&Action::ToggleTextOverlay)
             })
-            .copied()
+            .map(|entry| {
+                if entry.0.contains(&Action::CycleFitMode) && self.renderer.supports_smart_fit() {
+                    (
+                        entry.0,
+                        "Cycle fit (contain / width / height, ordinary or smart margins)",
+                    )
+                } else {
+                    *entry
+                }
+            })
             .collect()
     }
 
     fn handle(&mut self, action: Action) -> Handled {
+        if matches!(action, Action::CycleImageMode | Action::CycleImageModeBack) {
+            self.image_config.mode = self.graphics.cycle(
+                self.image_config.mode,
+                action == Action::CycleImageModeBack,
+                self.image_config.style_mode,
+            );
+            return Handled::Yes;
+        }
         if action == Action::ToggleTextOverlay {
             if !self.renderer.supports_text_overlay() {
                 return Handled::No;
@@ -239,9 +278,16 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
             self.text_overlay = !self.text_overlay;
             return Handled::Yes;
         }
+        if action == Action::CycleFitMode && self.renderer.supports_smart_fit() {
+            self.image_config.fit = self.image_config.fit.next_smart();
+            self.pan = ZoomPanState::new();
+            return Handled::Yes;
+        }
         if let Some(h) = cycle_image_config(action, &mut self.image_config) {
             // Fit change invalidates the rendered grid; reset pan.
-            if matches!(action, Action::CycleFitMode) {
+            if action.is_rotation() {
+                self.pan = ZoomPanState::new();
+            } else if matches!(action, Action::CycleFitMode) {
                 self.pan.reset_pan();
             }
             return h;
@@ -284,11 +330,27 @@ impl<R: PageRenderer> Mode for PagedImageMode<R> {
         if count == 0 {
             return Vec::new();
         }
-        let mut out = vec![(format!("page {}/{}", self.current + 1, count), theme.muted)];
+        let mut out = vec![
+            (format!("page {}/{}", self.current + 1, count), theme.muted),
+            (
+                self.graphics
+                    .resolve(self.image_config.mode, self.image_config.style_mode)
+                    .label()
+                    .to_owned(),
+                theme.label,
+            ),
+            (self.image_config.fit.label().to_owned(), theme.label),
+        ];
+        if self.image_config.rotation.degrees() != 0 {
+            out.push((
+                format!("{}°", self.image_config.rotation.degrees()),
+                theme.label,
+            ));
+        }
         if !self.pan.zoom.is_one() {
             out.push((self.pan.zoom.label(), theme.label));
         }
-        if self.text_overlay {
+        if self.text_overlay && self.image_config.rotation.degrees() == 0 {
             out.push(("text".to_string(), theme.label));
         }
         out
@@ -313,6 +375,73 @@ mod tests {
     use super::super::PagedRender;
     use super::*;
     use crate::viewer::image_render::{Background, FitMode, ImageMode};
+
+    #[test]
+    fn smart_fit_cycle_preserves_all_six_modes_and_resets_zoom_and_pan() {
+        struct SmartRenderer;
+        impl PageRenderer for SmartRenderer {
+            fn page_count(&self) -> usize {
+                2
+            }
+            fn supports_smart_fit(&self) -> bool {
+                true
+            }
+            fn render_page(
+                &self,
+                _: usize,
+                _: ImageConfig,
+                _: RenderArgs,
+                _: &mut Vec<String>,
+            ) -> Result<super::super::PagedRender> {
+                anyhow::bail!("this test only exercises controls")
+            }
+        }
+        let cfg = ImageConfig {
+            rotation: Default::default(),
+            mode: ImageMode::Auto,
+            width: 0,
+            background: Background::Auto,
+            margin: 0,
+            style_mode: StyleMode::Plain,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        };
+        let mut mode = PagedImageMode::new(SmartRenderer, cfg);
+        for expected in [
+            FitMode::ContainSmart,
+            FitMode::FitWidth,
+            FitMode::FitWidthSmart,
+            FitMode::FitHeight,
+            FitMode::FitHeightSmart,
+            FitMode::Contain,
+        ] {
+            mode.pan.zoom = crate::viewer::image_render::ZoomLevel::new(3.0);
+            mode.pan.scroll_x = 9;
+            mode.pan.scroll_y = 17;
+            assert!(matches!(mode.handle(Action::CycleFitMode), Handled::Yes));
+            assert_eq!(mode.image_config.fit, expected);
+            assert!(mode.pan.zoom.is_one());
+            assert_eq!((mode.pan.scroll_x, mode.pan.scroll_y), (0, 0));
+        }
+        assert!(
+            mode.help_entries()
+                .iter()
+                .any(|(_, label)| label.contains("smart margins"))
+        );
+        mode.text_overlay = true;
+        mode.handle(Action::RotateClockwise);
+        assert_eq!(mode.image_config.rotation.degrees(), 90);
+        assert!(mode.text_overlay);
+        mode.handle(Action::Next);
+        assert_eq!(mode.current, 1);
+        assert_eq!(mode.image_config.rotation.degrees(), 90);
+        mode.handle(Action::RotateCounterclockwise);
+        assert_eq!(mode.image_config.rotation.degrees(), 0);
+        assert!(mode.text_overlay);
+        assert_eq!(FitMode::Contain.next(), FitMode::FitWidth);
+        assert_eq!(FitMode::FitWidth.next(), FitMode::FitHeight);
+        assert_eq!(FitMode::FitHeight.next(), FitMode::Contain);
+    }
 
     /// Regression: PagedImageMode must advertise `ScrollLeft` /
     /// `ScrollRight` in its `EXTRA_ACTIONS` slice so the global key
@@ -367,6 +496,7 @@ mod tests {
                 // terminal) = 80×40. Renderer fills the viewport with
                 // 'X' so the test can spot-check shape.
                 Ok(PagedRender {
+                    bitmap: None,
                     lines: (0..40).map(|_| "X".repeat(80)).collect(),
                     effective_cols: 160,
                     effective_rows: 40,
@@ -377,6 +507,7 @@ mod tests {
         }
 
         let cfg = ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),
@@ -405,6 +536,7 @@ mod tests {
             extras: Box::new(NoExtras),
         };
         let ctx = RenderCtx {
+            graphics: Default::default(),
             file_info: &file_info,
             theme_name: PeekThemeName::default(),
             peek_theme: &peek_theme,

@@ -162,7 +162,11 @@ pub fn atlas_for_mode(mode: ImageMode) -> Vec<&'static GlyphBitmap> {
         .iter()
         .filter(|g| {
             let mode_ok = match mode {
-                ImageMode::Full => true,
+                ImageMode::Auto
+                | ImageMode::Kitty
+                | ImageMode::Sixel
+                | ImageMode::Iterm2
+                | ImageMode::Full => true,
                 ImageMode::Block => {
                     matches!(
                         g.category,

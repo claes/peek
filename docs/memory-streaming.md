@@ -168,3 +168,69 @@ grep -rn 'Budget::Unbounded' crates src
 The `&str` reason of every hit must show that the read is bounded by construction. The original
 audit of about 44 sites that introduced this rule is done. New whole-file reads get the gate by
 construction.
+
+## Native graphics buffers
+
+Native rendering crops a visible source region and resizes it to terminal pixel dimensions. A
+4096-pixel maximum axis bounds the RGBA output to 64 MiB. Preparation can also allocate a temporary
+contiguous region of up to 64 MiB of visible source pixels. RGB8 and RGBA8 sources copy directly.
+Other representations convert that region once to RGBA8 without copying the source-depth pixels
+first. Original source precision is retained. Larger regions use a borrowed view instead. The
+resizing step can allocate additional intermediate buffers. Opaque RGBA finishing reuses the resized
+buffer. Native bitmap sources whose format has no alpha carry an opacity guarantee through resizing
+and rotation, so finishing skips the alpha scan without inspecting source pixels. PDF rasters whose
+white paper covers the entire output carry an opacity guarantee, so finishing also skips the alpha
+scan. That decision uses existing paper bounds without another image allocation or pixel pass.
+Shared-buffer packaging and the encoder can allocate additional protocol buffers. Compressed Kitty
+uploads also allocate compressor state and a temporary compressed payload. The decoded pixel limit
+is enforced before compression and does not depend on the compressed size. The screen retains one
+encoded image and releases replaced Kitty uploads. Session render results retain shared bitmap
+buffers, but do not retain protocol objects.
+
+Image rotation retains original source pixels and rotates only resized preparation or viewport
+buffers. Native rotation adds at most one output-sized pixel buffer. Quarter-turns swap logical axes
+before fitting and source-region selection. Source decode limits and cache budgets remain in force.
+PDF rotation uses its direct viewport matrix instead of a rotated whole-page raster.
+
+This output bound does not limit source decoding. Existing file and non-file image guards remain in
+force. Native PDF views render directly into a viewport-sized buffer or a bounded Kitty scroll band,
+without a whole-page bitmap or resize intermediates. Bands use at most two screen heights and 8 MiB
+of pixels, retaining the viewport sampling density. They share the 32 MiB viewport cache rather than
+adding a separate cache. Pdfium can still allocate memory for off-screen content and embedded
+images. The whole-page fallback uses 512-, 1024-, 2048-, or 4096-pixel source buckets selected from
+viewport density and zoom. PDF source rasters have a 32-million-pixel limit before allocation.
+Portrait pages can exceed 4096 pixels in height within that area limit. Glyph and print paths retain
+the 4096-pixel target width. Zoom never allocates a full enlarged page.
+
+Smart PDF fitting uses a temporary preview of at most 1024 by 1024 pixels, then retains only its
+normalized content rectangle. The rectangle cache has a 4 KiB budget and at most 64 entries. Cropped
+glyph and fallback rasters share the existing source cache with whole-page rasters.
+
+Each open PDF retains at most 128 MiB of source pixel buffers and 32 MiB of prepared native viewport
+buffers. Successful direct viewport rendering does not populate the source cache. Each cache also
+holds at most 64 entries. Eviction releases cache ownership, but the active screen or session can
+still hold shared buffers. These are limits on retained cache payloads, not process memory.
+Metadata, the original PDF bytes, Pdfium allocations, image padding, temporary processing buffers,
+and protocol encoding need additional memory. Nested documents have separate cache budgets.
+Positioned overlay words retain their existing single-page cache.
+
+### SVG animation caches
+
+Each SVG animation retains at most 64 cached frames within a shared 128 MiB pixel budget. The budget
+counts compressed native frame capacity, shared raw frame payloads, source rasters, and glyph
+composited intermediates. Compression is lossless and keeps raw storage when compression would use
+more memory. Compressed entries retain no raw allocations. Decoding validates the exact RGBA length
+and the 4096-pixel axis limit. Native mode retains only its current source raster in addition to
+finished frames. Least recently used frames are evicted as needed. An oversized frame can render
+without remaining cached. Eviction releases cache ownership, while the active session and screen can
+still hold shared pixel buffers. Temporary rasterization, parsed SVG trees, fonts, and protocol
+encoding require additional memory. Native output and native SVG rasters cap each axis at 4096
+pixels.
+
+The shared font fallback cache retains up to 256 requests, including unsuccessful searches. Each key
+has a character and at most 32 font IDs. Longer requests bypass caching, and decisions apply only to
+the shared immutable font database. Metadata-only SVG analysis does not rasterize.
+
+Safe translation animations retain one parsed, shaped SVG tree rather than parsing each frame again.
+The existing SVG input and parser guards still apply. Parsed-tree memory is separate from the pixel
+cache budget. Unsupported scene structures use the general renderer.

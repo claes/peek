@@ -7,6 +7,7 @@
 //!   image-displaying modes including SVG variants in `types::svg`).
 //!   Also exposes `svg_anim` (CSS-keyframe parser/timeline) for the SVG
 //!   animation mode.
+//! - `native_render` — crop and prepare visible pixels for terminal graphics.
 //! - `mode` / `animation_mode` — interactive view modes for static images
 //!   and raster animations (GIF/WebP).
 //! - `info_gather` / `info_render` — image metadata extraction (EXIF, XMP,
@@ -27,6 +28,7 @@ pub mod info;
 pub mod info_gather;
 pub mod info_render;
 pub mod mode;
+pub(crate) mod native_render;
 pub(crate) mod paged_render;
 pub mod pipeline;
 pub(crate) mod view;

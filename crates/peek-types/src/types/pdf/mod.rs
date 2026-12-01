@@ -11,15 +11,20 @@
 //!   * [`crate::viewer::listing::ListingMode`] of `/EmbeddedFiles`
 //!     attachments — extract path lives in [`extract`]
 
+mod band;
+mod cache;
 pub mod compose;
 pub mod extract;
 pub mod info;
 pub mod info_gather;
 pub mod info_render;
+#[cfg(test)]
+mod opacity_tests;
 pub mod package;
 pub mod page_renderer;
 pub mod text_overlay;
 pub mod text_renderer;
+mod viewport;
 
 pub use info::PdfStats;
 pub(crate) use page_renderer::PdfPageRenderer;

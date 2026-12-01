@@ -444,19 +444,35 @@ The parser builds an `AnimatedSvg`, which has two parts:
 SVG for frame N that resvg can rasterize.
 
 `SvgAnimationMode` has the same controls as `AnimationMode`: play and pause, frame navigation, fit,
-and scroll. It rasterizes each frame lazily through `render::prepare_svg_bytes`. A bounded
-`VecDeque<(CacheKey, PreparedImage)>` of size 64 holds the recent composited frames, keyed by
-`(frame_idx, cols, rows, margin, ascii, fit)`. Once the cache reaches a steady state, replaying the
-full loop costs nothing. The mode clears the cache when you toggle the mode, background, or fit,
-because the prepared grid no longer matches.
+and scroll. Native SVGs rasterize at actual terminal cell pixel dimensions, including rotation and
+zoom, rather than resizing an assumed 8×16 cell grid. Glyph sampling keeps its existing grid. Static
+SVGs parse once per preparation. Native finishing blends RGBA buffers in place.
 
-Composition happens in `types::svg::compose::compose`. For an SVG, it first tries
-`svg_anim::try_parse`. If that finds a model, it pushes `SvgAnimationMode`. Otherwise, it falls back
-to a static `ImageRenderMode`. `--no-svg-anim` skips the parsing.
+The animation cache retains up to 64 frames and 128 MiB of pixel payloads. Native entries hold RGBA
+viewports with lossless compression, or shared raw pixels when compression would use more memory.
+Decoding is bounded to the expected RGBA length and a 4096-pixel maximum axis. Compressed entries
+hold no references to the raw allocation after insertion. Glyph entries hold prepared source and
+composited buffers. Native output keeps one current source for pan and zoom, also counted in the
+byte budget. Native keys include frame, viewport, cell dimensions, aspect, width, margin, fit,
+rotation, zoom, pan, background, color mode, and resolved protocol. Cache hits decode or share pixel
+buffers, while the screen continues to own encoding and upload cleanup. Settings invalidate or
+select different cache entries.
 
-For the memory profile, an analysis of the latency of the first loop, and options that aren't
-implemented yet, see [svg-anim-perf.md](svg-anim-perf.md). Phase 1 is the working baseline, and the
-performance doc is the queue of further work.
+`svg_anim::analyze_bytes` gathers structural metadata without rasterization. Composition uses the
+validated parser and retains its first-frame `usvg::Tree` for the first displayed frame, then drops
+that tree for general animations. Safe single-target translations retain the shaped tree and change
+only the target's rendering transform. Viewport clips remain fixed. Complex ancestor compositing,
+masks, filters, references, and attribute-selector CSS use the general renderer.
+`svg_anim/translation.rs` validates eligibility and renders the retained tree.
+`types/svg/compressed_frame.rs` owns the protocol-independent cache representation. Font fallback
+decisions use a process-wide 256-entry LRU, including unsuccessful searches, keyed by character and
+the complete excluded-font list. Lists longer than 32 fonts bypass the cache. Decisions are reused
+only for the immutable shared font database. The default resolver still chooses the font.
+
+Composition happens in `types::svg::compose::compose`. An animation model produces
+`SvgAnimationMode`. Unsupported animations fall back to a static `ImageRenderMode`. `--no-svg-anim`
+selects the static view. For benchmarks and remaining costs, see
+[SVG animation performance](svg-anim-perf.md).
 
 ### `ImageConfig` (`types/image/pipeline/mod.rs`)
 
@@ -487,6 +503,37 @@ invalidates the line cache of every mode, so the UI repaints in the new encoding
 `viewer::ranges_to_escaped_trim_newline` is the shared escape walker for syntect's `LineRanges`. It
 replaces syntect's `as_24_bit_terminal_escaped`, which always emits 24-bit color, and routes the
 output through `StyleMode::fg_seq`.
+
+## Native terminal graphics
+
+The foundation screen layer uses `ratatui` with its `crossterm` backend. Existing modes still
+produce styled rows. `screen_text` converts peek-generated SGR through the shared theme tokenizer
+and caches rows. Sanitization remains in each producer. Graphics escape payloads bypass text
+conversion.
+
+`BitmapFrame` carries shared RGBA pixels, dimensions, the cell rectangle, and the chosen protocol.
+`Window` and `PagedRender` can carry it alongside text. The bin caches the render result without
+owning protocol objects. `screen_graphics` owns capability detection and a single active encoded
+`ratatui-image` protocol. It defers deletion of replaced Kitty uploads until the new frame is drawn
+inside a synchronized update. Shutdown also deletes owned uploads. Pixel identity and placement
+identity are separate, so changing a retained band's visible row offset reuses its encoded protocol
+and upload. Kitty compression is negotiated and applied in this screen layer. File readers and
+prepared-pixel cache keys remain independent of the transport encoding.
+
+`ImageView` and the shared paged-image helper crop the source before encoding. Native intermediates
+stay viewport-sized and have a 4096-pixel maximum axis. File readers retain their existing source
+caches and input guards. PDF native views render directly into the visible bitmap or a bounded Kitty
+scroll band at terminal pixel resolution, with logical page geometry independent of rasterization.
+Each PDF has byte-bounded caches for prepared native viewports and whole-page source rasters used by
+glyphs, overlays, and the direct-render fallback. Shared source ownership avoids full-page copies
+when no padding is needed. See [Image rendering](image-rendering.md#pdf-page-preparation) for limits
+and measurement instructions. Unsupported requests and encoding failures degrade to glyph rendering.
+Capability queries use the library's query generator and response parser over the input layer's
+bounded terminal exchange. This avoids leaving a background stdin reader after a detection timeout.
+Print output remains separate and never queries graphics capabilities. `ImageView::prepare_term`
+synchronizes capabilities for static images, animations, and font specimens. EPUB cover-style
+chapters use the shared paged-image renderer. The text shell caches image resource identifiers, and
+the EPUB reader retains one decoded cover rather than caching pixels for every chapter.
 
 ## Image rendering pipeline
 
@@ -525,6 +572,19 @@ Vec<String> lines
 
 **The order matters:** resize _before_ you composite. Otherwise, the checkerboard doesn't line up
 with the glyph grid at the final resolution.
+
+The shared `Rotation` value flows from command-line options through `ComposeOpts` and `ImageConfig`.
+Image views expose mode-local `r` and `R`, preserving raw/pretty and column-reflow bindings
+elsewhere. `PreparedImage` keeps original pixel storage and the selected rotation. Fitting uses
+oriented geometry, while viewport sampling maps back into the original source. PDF views compose
+rotation into their direct affine transform. Cache keys include rotation, and view handlers reset
+zoom and pan on a turn. No terminal protocol-specific rotation state is required.
+
+PDF smart fit variants detect a content rectangle from a bounded preview before computing the
+logical grid. Native PDF rendering fits that rectangle directly. Glyph rendering crops the source.
+The selected variant stays in viewport cache keys. The paged renderer advertises smart-fit support
+so PDFs cycle six modes while other sources keep three. The `--fit` option reaches readers through
+the optional `ComposeOpts.fit`. PDF keeps its width default when the option is absent.
 
 **Windowed render:** under `FitWidth` or `FitHeight`, the prepared grid can be larger than the
 terminal. The renderer never builds full lines and slices them afterward, because taking a

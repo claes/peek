@@ -15,7 +15,7 @@ use peek_theme::{PeekThemeName, StyleMode};
 use crate::types::document::ast::Doc;
 use crate::types::document::render;
 use crate::viewer::modes::RenderCtx;
-use crate::viewer::paged::{PagedText, PagedTextReadMode};
+use crate::viewer::paged::{PagedText, PagedTextReadMode, TextPage};
 use crate::viewer::ui::{Action, HelpEntry};
 
 const EXTRA_ACTIONS: &[HelpEntry] = &[
@@ -74,12 +74,13 @@ impl PagedText for PresentationReader {
         }
     }
 
-    fn render_page(&mut self, idx: usize, ctx: &RenderCtx) -> Result<Vec<String>> {
+    fn render_page(&mut self, idx: usize, ctx: &RenderCtx) -> Result<TextPage> {
         render::render(
             &self.slides[idx],
             ctx.term_cols,
             ctx.peek_theme,
             ctx.peek_theme.style_mode,
         )
+        .map(TextPage::Text)
     }
 }

@@ -824,6 +824,7 @@ impl Mode for RowsTableMode {
         // (matches the user-visible scroll domain — every body record is
         // one logical row).
         Ok(Window {
+            bitmap: None,
             lines,
             total: total_body,
         })
@@ -1816,6 +1817,7 @@ mod tests {
         let tm = theme_manager();
         let theme = tm.peek_theme().clone();
         let ctx = RenderCtx {
+            graphics: Default::default(),
             file_info: &file_info,
             theme_name: PeekThemeName::IdeaDark,
             peek_theme: &theme,
@@ -1959,6 +1961,7 @@ mod tests {
         let tm = theme_manager();
         let theme = tm.peek_theme().clone();
         let ctx = RenderCtx {
+            graphics: Default::default(),
             file_info: &file_info,
             theme_name: PeekThemeName::IdeaDark,
             peek_theme: &theme,
@@ -2004,6 +2007,7 @@ mod tests {
         let theme = tm.peek_theme().clone();
         let cols = 24;
         let ctx = RenderCtx {
+            graphics: Default::default(),
             file_info: &file_info,
             theme_name: PeekThemeName::IdeaDark,
             peek_theme: &theme,

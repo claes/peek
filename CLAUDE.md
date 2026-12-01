@@ -47,7 +47,7 @@ event loop), so a bug parsing hostile bytes can't reach process/terminal control
 crates/
   peek-io/          input foundation. InputSource (File/Memory/FileRange/TempFile) + ByteSource +
                     LineSource (streaming, anchor-indexed) + ByteStream; single-stream codecs
-                    (gz/bz2/xz/zst/lz4/br); stdin + /dev/tty reopen; limits (memory budget
+                    (gz/bz2/xz/zst/lz4/br); stdin + /dev/tty reopen; term_query (bounded terminal exchanges); limits (memory budget
                     classes). Depends on nothing in-tree.
   peek-detect/      file-type detection. FileType + per-type format enums + magic/extension/
                     content-sniff (detect.rs) + mime + transparent decompress-redetect. One
@@ -62,8 +62,9 @@ crates/
     viewer/         Mode trait + ModeId + RenderCtx + ExtractTarget; modes/ (shared modes: content/
                     pretty_view/gutter/hex/info/about/help/rendered_text<R>); listing/ (ListingMode over
                     ListSource — TreeListSource for TOCs, directory listing); table/ (TableMode +
-                    RowsTableMode via RowSource); ui/ (Action/ScreenBuffer/Prompt/styled/status/
-                    term); image_render (ImageConfig/ImageMode/zoom/scroll/ZoomPanState); paged
+                    RowsTableMode via RowSource); ui/ (Action/ScreenBuffer [Ratatui output]/screen_text [SGR adapter]/
+                    screen_graphics [ratatui-image cache + cleanup]/screen_sync [guarded frame updates]/Prompt/styled/status/
+                    term); profile (opt-in debug pipeline timings); image_render (ImageConfig/ImageMode/BitmapFrame/GraphicsCapabilities/zoom/scroll/ZoomPanState); paged
                     (PagedImageMode<R>); search; wrap_scroll; cell_size; highlight; logo_anim.
                     NB: compose_modes/ViewerState/event loop are NOT here — bin's session layer.
     info/           FileInfo + InfoExtras trait + Extras; render/ (trait dispatch, themed) + json
@@ -86,7 +87,7 @@ crates/
                     calamine, symphonia, ttf-parser, fontdue, mail-parser, x509-parser, …).
                     Types: binary, text, markdown, notebook, sql, sqlite, css, structured (JSON/
                     YAML/TOML/XML), csv, spreadsheet, presentation, image, html, email, ebook,
-                    document, pdf, eps, comic, svg, audio, archive, directory, disk_image, objfile,
+                    document, pdf, eps, comic, svg (retained translation trees + compressed frame cache), audio, archive, directory, disk_image, objfile,
                     classfile, cert, font, vobject, ds_store, lmdb.
   peek-manual/      user manual embedded in the binary (`--manual`). build.rs + preprocess.rs turn
                     manual/src/ into a static chapter table (drop images, strip relative link
@@ -115,7 +116,7 @@ fuzz/               cargo-fuzz crate (excluded, nightly). `mise run fuzz`. Stabl
                     peek-detect/tests/fuzz_detect.rs.
 manual/             user manual (mdbook). `mise run manual` serves it on port 12620. Also embedded
                     in the binary; README.md = authoring rules for the in-app copy.
-scripts/            dev tooling. capture-demos.sh = manual stills (freeze/tmux, `mise run demos`);
+scripts/            dev tooling. benchmark-pdf.py / benchmark-svg.py = Unix Kitty PDF and SVG animation timings; capture-demos.sh = manual stills (freeze/tmux, `mise run demos`);
                     fetch-pdfium.sh = Pdfium dylib + .pdfium/VERSION (`mise run pdfium`);
                     bump-version.sh = Cargo.toml/lock version math, prints new ver (`mise run bump`);
                     install-local.sh = release build + Pdfium into ~/.local/bin (`mise run install`).

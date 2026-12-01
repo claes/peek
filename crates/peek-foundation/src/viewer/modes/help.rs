@@ -30,6 +30,10 @@ impl Mode for HelpMode {
         let full = render_help_with_keys(ctx.peek_theme, ctx.theme_name, &self.sections);
         let total = full.len();
         let lines = slice_window(&full, scroll, rows);
-        Ok(Window { lines, total })
+        Ok(Window {
+            bitmap: None,
+            lines,
+            total,
+        })
     }
 }

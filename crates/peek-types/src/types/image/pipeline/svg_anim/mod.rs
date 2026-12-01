@@ -59,6 +59,7 @@
 //! - [`selectors`] — flat-selector CSS rule parser → [`selectors::CssRule`].
 //! - [`timeline`]  — merged frame timeline construction + per-target sampling.
 //! - [`marker`]    — `__PEEK_ANIM_*__` marker injection + [`render_frame`] substitution.
+//! - [`translation`] — retained shaped-tree rendering for one safe translation target.
 //! - [`util`]      — small shared helpers.
 
 use std::time::Duration;
@@ -72,6 +73,8 @@ mod scan;
 mod selectors;
 mod spec;
 mod timeline;
+mod translation;
+pub(crate) use translation::TranslationRenderer;
 mod util;
 
 pub use marker::render_frame;
@@ -95,6 +98,9 @@ pub struct AnimatedSvg {
     /// rasterization.
     pub width_px: u32,
     pub height_px: u32,
+    /// Validated first-frame tree, consumed by the viewer on its first render.
+    pub first_tree: Option<Box<resvg::usvg::Tree>>,
+    pub translation: Option<translation::TranslationSpec>,
 }
 
 /// One playable frame in the merged timeline.
@@ -170,6 +176,27 @@ pub fn try_parse_bytes(bytes: &[u8]) -> Option<AnimatedSvg> {
 /// Diagnostic variant: returns the rich [`ParseOutcome`] so callers
 /// (like the info gatherer) can surface why an animation was rejected.
 pub fn diagnose_bytes(bytes: &[u8]) -> ParseOutcome {
+    let mut model = match analyze_bytes(bytes) {
+        ParseOutcome::Animated(model) => model,
+        other => return other,
+    };
+    let probe = marker::render_frame(&model, 0);
+    let validated = super::svg::parse_svg_bytes(probe.as_bytes()).and_then(|tree| {
+        super::svg::rasterize_tree(&tree, 32, 32)?;
+        Ok(tree)
+    });
+    match validated {
+        Ok(tree) => {
+            model.first_tree = Some(Box::new(tree));
+            ParseOutcome::Animated(model)
+        }
+        Err(e) => ParseOutcome::Unsupported(format!("animated SVG fails to rasterize: {e}")),
+    }
+}
+
+/// Gather structural animation metadata without shaping text or rasterizing.
+/// The viewer validates the SVG separately before offering playback.
+pub fn analyze_bytes(bytes: &[u8]) -> ParseOutcome {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return ParseOutcome::NotAnimated;
     };
@@ -262,11 +289,13 @@ fn parse_text(text: &str) -> ParseOutcome {
                 .into(),
         );
     }
-    let marked = marker::build_marked_svg(text, &targets);
+    let translation = translation::spec(text, &scanned.style_text, &targets, &frames);
+    let marked = marker::build_marked_svg(
+        text,
+        &targets,
+        translation.as_ref().map(|spec| spec.id.as_str()),
+    );
 
-    // Sanity-probe: rasterize frame 0 at a small size. If this fails
-    // the markup is broken (out of our control or ours) — refuse to
-    // ship the animation rather than letting the viewer crash mid-play.
     let model = AnimatedSvg {
         marked,
         duration,
@@ -274,11 +303,9 @@ fn parse_text(text: &str) -> ParseOutcome {
         frames,
         width_px,
         height_px,
+        first_tree: None,
+        translation,
     };
-    let probe = marker::render_frame(&model, 0);
-    if let Err(e) = super::svg::rasterize_svg_bytes(probe.as_bytes(), 32, 32) {
-        return ParseOutcome::Unsupported(format!("animated SVG fails to rasterize: {e}"));
-    }
     ParseOutcome::Animated(model)
 }
 
@@ -352,6 +379,22 @@ mod tests {
 <rect width="200" height="100" fill="red"/>
 </g>
 </svg>"#;
+
+    #[test]
+    fn metadata_analysis_does_not_rasterize_but_viewer_validation_retains_tree() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-images/loader-dots.svg"
+        ));
+        let ParseOutcome::Animated(metadata) = analyze_bytes(bytes) else {
+            panic!("animation metadata");
+        };
+        assert!(metadata.first_tree.is_none());
+        let validated = try_parse_bytes(bytes).unwrap();
+        assert!(validated.first_tree.is_some());
+        assert_eq!(validated.frames.len(), metadata.frames.len());
+        assert_eq!(validated.duration, metadata.duration);
+    }
 
     fn must_parse(text: &str) -> AnimatedSvg {
         match parse_text(text) {

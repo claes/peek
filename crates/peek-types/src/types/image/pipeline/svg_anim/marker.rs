@@ -32,7 +32,11 @@ use super::{AnimatedSvg, ResolvedTarget};
 /// natural order of zero-length inserts at the same byte (close of N,
 /// then open of N+1, then patched-open of N+1) falls out for free
 /// from the stable push order below.
-pub(super) fn build_marked_svg(text: &str, targets: &[ResolvedTarget]) -> String {
+pub(super) fn build_marked_svg(
+    text: &str,
+    targets: &[ResolvedTarget],
+    translation_id: Option<&str>,
+) -> String {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for (i, t) in targets.iter().enumerate() {
         let original_open = &text[t.open_at..t.open_tag_end];
@@ -41,7 +45,15 @@ pub(super) fn build_marked_svg(text: &str, targets: &[ResolvedTarget]) -> String
         // Push order at same start byte must be: wrap-open (insert) →
         // patched-open (replace) so the final output reads
         // `<g …><circle …/></g>` not `<circle …/><g …></g>`.
-        edits.push((t.open_at, t.open_at, format!("<g __PEEK_ANIM_TR_{i}__>")));
+        let id = translation_id
+            .filter(|_| i == 0)
+            .map(|id| format!(" id=\"{id}\""))
+            .unwrap_or_default();
+        edits.push((
+            t.open_at,
+            t.open_at,
+            format!("<g{id} __PEEK_ANIM_TR_{i}__>"),
+        ));
         edits.push((t.open_at, t.open_tag_end, patched_open));
         edits.push((t.close_at, t.close_at, "</g>".to_string()));
     }
@@ -222,6 +234,7 @@ pub(super) fn find_attr_value(tag: &str, name: &str) -> Option<String> {
 /// Substitute every per-frame placeholder. Result is a complete SVG
 /// document ready to feed to resvg.
 pub fn render_frame(model: &AnimatedSvg, frame_idx: usize) -> String {
+    let _timing = crate::viewer::profile::PdfTimer::start("svg_marker");
     let frame = &model.frames[frame_idx % model.frames.len()];
     let mut out = model.marked.clone();
     for (i, target) in frame.targets.iter().enumerate() {

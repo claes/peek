@@ -2,7 +2,9 @@
 //! the code lives in the submodules:
 //!
 //! - [`keys`]   — `Action` + key bindings + dispatch
-//! - [`screen`] — `ScreenBuffer` row-diff frame buffer
+//! - [`screen`] — Ratatui output and cached text rows
+//! - [`screen_graphics`] — native encoding, placements, and cleanup
+//! - [`screen_text`] — convert peek-generated SGR to styled cells
 //! - [`prompt`] — modal input-line widget
 //! - [`help`]   — help-overlay rendering
 //! - [`styled`] — the SGR-aware string family (tabs, width, wrap, slice, truncate)
@@ -13,6 +15,9 @@ pub mod help;
 pub mod keys;
 pub mod prompt;
 pub mod screen;
+mod screen_graphics;
+mod screen_sync;
+mod screen_text;
 pub mod status;
 pub mod styled;
 pub mod term;

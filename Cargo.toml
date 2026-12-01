@@ -61,6 +61,10 @@ clap_complete = "4"
 
 # Terminal handling and colors
 crossterm = "0.29"
+ratatui = { version = "0.30.1", default-features = false, features = ["crossterm"] }
+# Enable Kitty placement IDs without enabling unrelated terminal backends.
+ratatui-crossterm = { version = "0.1.2", default-features = false, features = ["crossterm_0_29", "underline-color"] }
+ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
 
 # Regex engine for interactive search (linear-time, no catastrophic backtracking)
 regex = "1"
@@ -292,6 +296,12 @@ fontdue = { workspace = true }
 # these are unusably slow without at least -O2
 [profile.dev.package.image]
 opt-level = 2
+# Kitty uploads use flate2's zlib-rs backend. Keep compression responsive
+# in debug builds, alongside the image processing dependencies above.
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.zlib-rs]
+opt-level = 2
 [profile.dev.package.zune-inflate]
 opt-level = 2
 [profile.dev.package.zune-jpeg]
@@ -299,6 +309,18 @@ opt-level = 2
 [profile.dev.package.png]
 opt-level = 2
 [profile.dev.package.color_quant]
+opt-level = 2
+# SVG text parsing and shaping dominate complex animation frames. These
+# dependencies need the same optimization as rasterization in debug builds.
+[profile.dev.package.usvg]
+opt-level = 2
+[profile.dev.package.fontdb]
+opt-level = 2
+[profile.dev.package.harfrust]
+opt-level = 2
+[profile.dev.package.skrifa]
+opt-level = 2
+[profile.dev.package.ttf-parser]
 opt-level = 2
 [profile.dev.package.resvg]
 opt-level = 2

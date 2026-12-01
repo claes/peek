@@ -39,7 +39,7 @@ pub fn gather_extras(text: TextStats, bytes: &[u8]) -> Extras {
     let text_count = count_open_tag(s, "text");
     let has_script = s.contains("<script");
     let has_external_href = has_external_href(s);
-    let (animation, animation_warning) = match svg_anim::diagnose_bytes(bytes) {
+    let (animation, animation_warning) = match svg_anim::analyze_bytes(bytes) {
         ParseOutcome::Animated(m) => (
             Some(SvgAnimationStats {
                 frame_count: m.frames.len(),

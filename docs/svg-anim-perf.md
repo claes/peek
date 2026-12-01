@@ -1,173 +1,193 @@
-# SVG animation: performance findings and optimization options
+# SVG animation performance
 
-> **Status: planning notes (active).** This is a working doc for the queue of SVG animation
-> performance work. It holds measurements and proposed optimizations. It doesn't describe shipped
-> behavior. Move it to `docs/archived/` when the queue is empty.
+SVG animation uses the shared image pipeline and terminal graphics capabilities. Native frames
+rasterize at the terminal's actual pixel dimensions. Finished viewport pixels are cached, so a
+revisit can skip SVG parsing, rasterization, resizing, transparency analysis, and compositing.
+Encoding and terminal output still run when switching images.
 
-These are phase 1 status notes for `types/image/pipeline/svg_anim/` and
-`types/svg/animation_mode.rs`. The numbers come from a release build on a 131×40 terminal. The test
-file was `~/Downloads/demo.svg`, a termsvg recording with these properties:
+## Processing and caches
 
-- A 1550×928.4 viewport
-- 55 stops in its `@keyframes` rule, over 14.586 seconds
-- `steps(1, end)` timing
+- Metadata analysis extracts the timeline without rendering. Composition validates the first frame
+  and retains its parsed tree. General animations release it after the first frame. Safe translation
+  animations reuse it for all frames.
+- The font database loads once per process. Font fallback decisions, including unsuccessful
+  searches, use a 256-entry cache keyed by character and the complete excluded-font list. Requests
+  excluding more than 32 fonts bypass caching. The default resolver still selects the fonts.
+- Native SVGs rasterize using actual cell pixels, fit geometry, rotation, and zoom. Each raster axis
+  is capped at 4096 pixels. Glyph output keeps its existing sampling grid.
+- Native transparency processing blends directly into RGBA storage. It preserves the existing
+  background selection and blending results without an intermediate RGB image.
+- The animation cache retains at most 64 frames within a 128 MiB pixel budget. Native entries hold
+  finished viewports using lossless RGBA compression when it saves memory. Otherwise they retain
+  shared raw pixels. Glyph entries hold prepared rasters. The current native source shares the byte
+  budget so pan and zoom can reuse it. Oversized entries can render without remaining cached.
 
-## Memory profile
+The native cache key includes the frame, viewport, terminal cell dimensions, cell aspect, explicit
+width, margin, rotation, fit, background, color mode, protocol, zoom, and pan. Kitty transmission
+compression remains a screen-layer concern and does not invalidate cached pixels. Frame storage
+compression is independent of the selected terminal protocol.
 
-The table shows the resident set size (RSS) in each state.
+System font metadata, parsed SVG trees, temporary rasterization buffers, and protocol encoding use
+additional memory. Eviction releases cache ownership, while the active session and screen can still
+retain shared pixels. These are cache payload limits, not process memory limits.
 
-| State                          | RSS     | Notes                                                    |
-| ------------------------------ | ------- | -------------------------------------------------------- |
-| `peek <bitmap.png>` (baseline) | ~27 MB  | Glyph atlas, syntect, theme, and image decode            |
-| `peek <demo.svg>` cold start   | ~40 MB  | Adds `fontdb::load_system_fonts()` (font metadata index) |
-| Demo, after ~2 frames rendered | ~100 MB | LRU cache partly filled                                  |
-| Demo, after 1 full loop        | ~200 MB | LRU cache full: 55 frames × ~3 MB                        |
-| Demo, replay (steady state)    | ~200 MB | All cache hits, no allocations                           |
+## Reproduce measurements
 
-The frame cache is a least recently used (LRU) cache.
+Build the debug workspace, then run binaries sequentially without competing builds:
 
-You can't avoid `fontdb::load_system_fonts()`. Without it, `<text>` glyphs render as nothing. The
-cost comes once, at the first SVG parse. All rasterizations share the result through an
-`OnceLock<Arc<fontdb::Database>>` in `types/image/pipeline/svg.rs`.
-
-### Cache size formula
-
-For a grid of `cols × rows` cells in the `Full`, `Block`, `Geo`, and `Contour` modes, the prepared
-image is `cols * 8` × `rows * 16` pixels. Each RGBA pixel takes 4 bytes.
-
+```sh
+cargo build --workspace
+python3 scripts/benchmark-svg.py target/debug/peek test-images/loader-dots.svg \
+  --kitty-compression --samples 5 --loop-frames 48
+python3 scripts/benchmark-svg.py target/debug/peek test-images/airlock-demo.svg \
+  --kitty-compression --samples 5 --timeout 90
 ```
-bytes_per_frame ≈ cols * rows * 8 * 16 * 4 = cols * rows * 512
-```
 
-`PreparedImage` holds both the raw image and a composited intermediate, so the real working set is
-about twice that. The marker-substituted SVG strings add to this, but they're freed promptly.
+The harness emulates a Kitty terminal and drains protocol bytes. It does not display images or
+measure GPU presentation. The default content area is 100 columns by 40 rows, with 10×20-pixel
+cells. Use `--columns`, `--rows`, `--cell-width`, and `--cell-height` for other geometries.
+`--decode-images` validates uploaded RGBA payloads and records their hashes, adding decode time to
+measurements. `--pdfium-lib` supplies a library directory when needed by the local build.
 
-| Term size | Per-frame | LRU=64 total |
-| --------- | --------- | ------------ |
-| 80×24     | ~1 MB     | ~65 MB       |
-| 131×40    | ~3 MB     | ~165 MB      |
-| 200×60    | ~6 MB     | ~370 MB      |
-| 300×80    | ~12 MB    | ~770 MB      |
+`--loop-frames N` measures two automatic playback loops after the initial frame. Supply the frame
+count from Info: the loader fixture has 48 frames, and airlock has 55. The harness then pauses
+playback, waits for its acknowledgment, and measures forward steps and cached revisits. Forward
+samples following full-loop warm-up are also cached. Omit `--loop-frames` to measure new forward
+frames. Pending protocol bytes are retained between frame reads so a fast animation cannot lose
+frames between samples.
 
-The LRU cache is bounded by **frame count**, not by bytes. A big terminal and an animation with many
-frames can make the RSS balloon.
+The JSON includes startup, individual frame timings, medians, loop durations, bytes transferred,
+peak resident memory when available, and stage timings. Debug instrumentation uses the existing
+`PEEK_PDF_PROFILE` switch, which the harness enables automatically. SVG stages include:
 
-## First-loop cost
+| Stage                   | Work measured                                        |
+| ----------------------- | ---------------------------------------------------- |
+| `svg_font_database`     | Initial system font indexing                         |
+| `svg_font_fallback`     | Uncached default fallback searches                   |
+| `svg_marker`            | Per-frame attribute substitution                     |
+| `svg_parse`             | SVG parsing and text shaping                         |
+| `svg_rasterize`         | Rasterization and straight-alpha conversion          |
+| `svg_prepare`           | Preparing an uncached source raster                  |
+| `svg_native_frame_miss` | Complete native viewport preparation on a miss       |
+| `svg_native_frame_hit`  | Finished-frame lookup and decoding or sharing pixels |
+| `viewport_*`            | Source copying, resizing, opacity, and compositing   |
+| `protocol_encode`       | Native protocol encoding                             |
+| `terminal_write`        | Screen output to the emulated terminal               |
 
-The user sees the first iteration of the demo run **noticeably slowly**, even in release builds.
-Each frame that misses the cache costs about 50–200 ms, depending on how much text is visible.
+Stages nest. Do not add their durations together. Stage sample counts also show how many lookups hit
+the finished-frame cache and how many frames required parsing or pixel preparation.
 
-The cost of each frame breaks down like this, from the top:
+## Earlier measurements
 
-1. **Marker substitution** (`render_frame`) is cheap. It runs two `String::replace` passes for each
-   target on a string of about 58 KB, and takes less than a millisecond.
-2. **`usvg::Tree::from_data`** parses the whole SVG again for every frame. That covers tokenization,
-   building the document object model (DOM), resolving CSS, and shaping the font for each `<text>`
-   element. The demo has hundreds of `<text>` elements, one for each terminal cell of typed output,
-   so text shaping dominates this step.
-3. **`resvg::render`** rasterizes with `tiny_skia` at full pixel resolution. Content outside the
-   canvas gets clipped, which is cheap, but each visible glyph is rasterized on its own.
-4. **`prepare_decoded`** does only the alpha composite against the background for SVG. It skips the
-   margin padding and the Lanczos resize, because peek rasterizes SVG directly at the target size.
-5. **`render_prepared`** runs the glyph matching pass over the cells. In `Full` mode, it runs
-   `best_glyph` for each cell against the prepared atlas. The cost is linear in the number of cells,
-   and the step is fast.
+Local measurements on 2026-11-29 used the debug build, the loader fixture, a 100×40 content area,
+10×20-pixel cells, truecolor output, and Kitty compression. Each step used three forward samples and
+six revisits after navigation warm-up. These timings depend on hardware and system fonts. They are
+not release-build estimates or CI performance thresholds.
 
-Step 2 is the biggest target. resvg has no incremental API, so the same SVG bytes cost the same
-parse work on every call.
+| Change                  | New forward frame, median | Cached revisit, median |
+| ----------------------- | ------------------------- | ---------------------- |
+| Baseline                | 1,105 ms                  | 804 ms                 |
+| Direct RGBA compositing | 646 ms                    | 348 ms                 |
+| Actual pixel resolution | 146 ms                    | 109 ms                 |
 
-## Optimization options
+Compositing fell from 461 ms to 75 ms, and resizing fell from 263 ms to about 1.2 ms. With the
+finished-frame cache, a separate full-loop run measured 7.21 seconds while filling the cache and
+1.45 seconds on the next loop. Cached steps were about 33 ms. Airlock cached revisits were about 18
+ms. These cache measurements preceded the additional debug dependency optimization settings.
 
-The options are ranked roughly by impact against effort. None of them is implemented.
+The debug profile uses optimization level 2 for SVG parsing, font indexing, text shaping, and
+outline dependencies. The existing image and rasterization dependencies use the same level. This
+keeps debug playback usable without changing dependency versions or release settings.
 
-### A. Byte-budget LRU (small, defensive)
+With the final debug dependency settings, the same three-sample benchmark measured:
 
-Today `FRAME_CACHE = 64` sets a frame count. Replace it with a byte budget such as
-`MAX_CACHE_BYTES = 64 MB`, and count `cols * rows * 512 * 2` for each entry. Evict from the front
-until the cache is under budget.
+| Fixture | Content area | Cell pixels | First frame | New frame, median | Cached revisit, median |
+| ------- | ------------ | ----------- | ----------- | ----------------- | ---------------------- |
+| Loader  | 100×40       | 10×20       | 986 ms      | 146 ms            | 25 ms                  |
+| Loader  | 60×20        | 10×20       | 869 ms      | 36 ms             | 7 ms                   |
+| Loader  | 100×40       | 8×16        | 867 ms      | 98 ms             | 17 ms                  |
+| Loader  | 60×20        | 8×16        | 884 ms      | 34 ms             | 8 ms                   |
+| Airlock | 100×40       | 10×20       | 7,725 ms    | 6,998 ms          | 26 ms                  |
+| Airlock | 60×20        | 10×20       | 8,563 ms    | 6,878 ms          | 10 ms                  |
+| Airlock | 100×40       | 8×16        | 8,261 ms    | 7,130 ms          | 18 ms                  |
+| Airlock | 60×20        | 8×16        | 7,858 ms    | 6,811 ms          | 6 ms                   |
 
-- **Impact.** This caps memory, whatever the size of the terminal or the animation.
-- **Effort.** About 20 lines in `SvgAnimationMode::prepare_current`.
-- **Caveat.** Tiny terminals get more cached frames, which is good. Huge terminals get fewer. Replay
-  can stop being free for big animations.
+A final loader full-loop run took 6.16 seconds while filling the cache and 1.36 seconds on the next
+loop. Its cached step median was 19 ms in that run.
 
-### B. Background pre-rasterization (smooth first loop)
+Before these changes, airlock did not produce a first native frame within a 45-second observation
+window. At that stage, cold text-heavy frames still took about seven seconds to parse regardless of
+viewport size, while cached revisits avoided that work. The retained translation renderer described
+in the next section removes this repeated parsing cost for eligible animations. Metadata queries for
+airlock now complete in about 0.69 seconds instead of exceeding 20 seconds.
 
-Start a worker that walks the frame timeline ahead of the playhead and fills the LRU cache. The
-render thread keeps reading live input. When the play cursor reaches a frame, the frame is already
-prepared.
+## Remaining costs
 
-- **Impact.** This hides the 50–200 ms cost of each frame behind idle time. The first loop looks as
-  smooth as steady-state replay.
-- **Effort.** Medium. It needs these parts:
-  - A worker thread (`std::thread`).
-  - A way to push prepared frames back into the cache without holding the mode's `&mut self`, such
-    as a cache wrapped in a mutex or a `crossbeam-channel`.
-  - Cancellation when the user toggles fit, mode, or background, which wipes the cache.
-- **Caveat.** This doesn't reduce the _total_ CPU work. It only moves when the work happens. Users
-  on battery power might dislike this.
-- **Caveat.** The terminal is interactive, so the worker must not starve the input loop. A worker
-  thread helps here, compared to a blocking poll.
+General animations still parse the complete frame SVG and shape its text on a cold frame. Safe
+single-target translation animations reuse their shaped tree instead. The airlock recording has 410
+text elements and 999 `use` references, including content outside the visible viewport. The
+retained-tree renderer avoids parsing this recording again on new frames and geometry changes.
+Unsupported ancestor effects or references keep the general rendering path.
 
-### C. Reuse the parsed `usvg::Tree` and change the transform for each frame
+Large viewports, deep zoom, and poorly compressible content reduce the number of frames that fit
+within the byte budget. The budget now charges compressed storage rather than every decoded
+viewport, preventing raw-frame size alone from forcing repeated eviction of compressible recordings.
+An animation exceeding that capacity can miss again on later loops. Native encoding and transmission
+also remain on the path when changing images. Playback keeps the existing frame ordering and
+synchronous timing behavior, so missed rendering deadlines can stretch a loop.
 
-This is the big structural fix. Today peek builds a fresh SVG string for each frame and calls
-`Tree::from_data`. The fix works like this instead:
+## Compressed frames and retained translations
 
-1. Parse the **unmarked** SVG once into a `usvg::Tree`.
-2. After the parse, find the animated subtree in the tree. That's the `<g transform="...">` that
-   peek would inject.
-3. For each frame, change that node's transform and call `resvg::render`.
+Native frame caching is independent of Kitty transmission compression. Each entry stores compressed
+RGBA only when its allocated capacity is smaller than the original buffer. The cache decodes only
+the requested frame with an exact output-size check. It holds no strong or weak references to
+compressed entries' raw buffers, so their allocations are released when the screen drops them.
+Decode failures discard the entry and render it again.
 
-usvg 0.47 exposes `Tree::root_mut()`, and node transforms are mutable. At parse time, peek can wrap
-the children of the animated element in its own transformed `<g>` and keep a handle to that `<g>`.
-It can then update the transform without parsing again.
+Translation reuse applies to one transform-only target in the main drawing tree, with an unnamed
+source ancestor chain and no attribute-selector CSS. The renderer validates ancestors and simple
+viewport clips before retaining the tree. It delegates unchanged subtrees to resvg, moves the
+animated target, and keeps the ancestor viewport clips fixed. Unsupported structures retain the
+general renderer. Tests compare early, middle, and final airlock frames against full SVG parsing,
+including nested clips and scaled output. Public node rendering can introduce floating-point
+rounding, so comparisons bound composited RGB differences to two channel levels on black and white
+backgrounds.
 
-- **Impact.** The largest. This removes step 2 completely after the first frame, so the cost of text
-  shaping is spread across all frames. The estimate is a 5–20× speedup per frame for animations with
-  a lot of text.
-- **Effort.** The largest. It needs these changes:
-  - Convert the byte-marker injection to a change of the `usvg::Tree` after the parse. The other
-    option is a minimal hand-written change that inserts the wrapper before the parse, because the
-    tree mutation API of usvg is small.
-  - Handle animations with many targets, which need many wrapper nodes and many handles.
-  - Fit this with the `prepare_svg` pipeline. That pipeline takes bytes today, so it would need a
-    `prepare_svg_tree(&Tree, ...)` variant.
+The additional debug timing stages are `svg_translation_reuse`, `svg_cache_compress`, and
+`svg_cache_decompress`. Cached frame lookup timing includes decompression for compressed entries.
+The preceding measurements describe the earlier uncompressed implementation.
 
-### D. Rasterize at half resolution and scale up to the grid
+## Compressed-cache and translation measurements
 
-The ASCII-art output is heavily downsampled anyway. A 1048×624 pixel image becomes 131×39 cells,
-which cuts the area about 25 times in the glyph matching step. Rasterize at half resolution
-(524×312), then scale up to the prepared size with nearest-neighbor or bilinear sampling before the
-glyph match.
+The same debug benchmark at 131×40 cells with 10×20-pixel cells and Kitty compression produced these
+results. Each row uses three new forward samples and six cached revisits after navigation warm-up.
 
-- **Impact.** About 4× faster in the rasterize step (step 3). It doesn't help the expensive step 2,
-  because text shaping in usvg doesn't depend on resolution. The net gain is about 1.5–2× per frame.
-- **Effort.** Small. Add a render quality setting in `ImageConfig`, rasterize at half size, and
-  scale with `image::imageops::resize`.
-- **Caveat.** The quality drops visibly in the `Full` and `Geo` modes, which show less glyph detail.
-  The `Contour` and `Ascii` modes are mostly unaffected.
+| Fixture | Version                                   | First frame | New frame, median | Cached revisit, median |
+| ------- | ----------------------------------------- | ----------- | ----------------- | ---------------------- |
+| Airlock | Before                                    | 9,396 ms    | 7,491 ms          | 33 ms                  |
+| Airlock | Compressed cache and retained translation | 5,902 ms    | 815 ms            | 35 ms                  |
+| Loader  | Before                                    | 1,075 ms    | 142 ms            | 25 ms                  |
+| Loader  | Compressed cache                          | 945 ms      | 148 ms            | 26 ms                  |
 
-### E. Fill the whole cache when the file opens
+Airlock's new-frame median improved by about 9.2 times. Profiling recorded one SVG parse in the
+optimized run, compared with six parses before the change. Its median retained-tree rendering stage
+was 569 ms. Cache compression took about 7.1 ms per newly rendered frame, and decompression took
+about 4.5 ms per cached retrieval. The loader still uses the general property-animation renderer.
+Its small new-frame overhead comes with compressed storage rather than translation reuse.
 
-For animations with `frames < N`, compute every frame into the LRU cache when the file opens, before
-the first frame shows.
+Startup still includes parsing and shaping the complete initial SVG. The measured first-frame
+variation does not establish a comparable startup improvement: a separate optimized full-loop run
+started in 8,222 ms. First rendering remains a separate opportunity.
 
-- **Impact.** The slow first loop turns into a known pause at startup. Some users prefer to wait 5
-  seconds and then get smooth playback, rather than watch 5 seconds of stutter.
-- **Effort.** Tiny.
-- **Caveat.** `frames` can be large with `linear` timing. This needs a guard that skips the
-  precompute unless `frames * grid_bytes < budget`.
+At this geometry, each airlock raw viewport is 1310×780 pixels, about 3.90 MiB. All 55 raw viewports
+need about 214 MiB before the current source, so the previous 128 MiB cache could retain only about
+31 frames. The optimized full-loop run recorded exactly 55 native frame misses and 70 hits across
+two loops and subsequent navigation, with only one SVG parse. No frame needed preparation again on
+the second loop. The first loop took 50.67 seconds while filling the cache. The next took 14.91
+seconds, close to the source timeline's 14.586-second duration. Cached navigation medians in that
+run were 52–54 ms. The cache fills on demand. No background loading or frame skipping was added.
 
-## Recommended order
-
-If someone returns to this performance work, take the options in this order:
-
-1. **(A)** The byte-budget LRU cache. It's defensive and prevents pathological cases with big
-   animations or big terminals.
-2. **(C)** Tree reuse. It's the biggest single win for first-loop latency.
-3. **(B)** Background pre-rasterization. It's polish on top of (C).
-4. **(D)** or **(E)**, if (C) and (B) together aren't enough.
-
-(D) is a good win on its own for the `Contour` and `Ascii` modes in particular. In those modes, the
-rasterize cost goes into output that gets quantized hard right away.
+The full-loop process reached a peak resident set of about 309 MiB. The cache's 128 MiB limit covers
+retained pixel payloads, not the parsed scene, fonts, protocol buffers, temporary layers, or
+allocator retention. These timings measure delivery to the emulated terminal, not visible
+presentation.

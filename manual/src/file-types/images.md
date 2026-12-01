@@ -1,12 +1,13 @@
 # Images
 
-peek renders raster images as ASCII art in 24-bit color. For each character, it picks the glyph that
-best matches the image.
+peek displays static and animated images as pixels when your terminal supports Kitty, Sixel, or
+iTerm2 graphics. The default `auto` mode selects a protocol. Kitty uploads use lossless compression
+when your terminal confirms support. Other terminals use glyph art in 24-bit color.
 
 ![A photo rendered as glyph-matched color art in the default mode](../img/image-render.webp)
 
-_The default `full` mode: every terminal cell picks the glyph, foreground color, and background
-color that best match the pixels beneath it._
+_The `full` glyph mode: every terminal cell picks the glyph, foreground color, and background color
+that best match the pixels beneath it._
 
 | Format  | Extensions             |
 | ------- | ---------------------- |
@@ -32,15 +33,24 @@ peek decodes images with the [image](https://crates.io/crates/image) crate. For 
 To cycle through the render modes, press `m`. To pick one from the command line, use
 `--image-mode <mode>`.
 
-| Mode      | Description                                                          |
-| --------- | -------------------------------------------------------------------- |
-| `full`    | All glyphs: block, quadrant, and extended. This is the default.      |
-| `block`   | Block and quadrant elements, plus a subset of ASCII                  |
-| `geo`     | Block and quadrant elements, plus line segments only                 |
-| `ascii`   | Legacy density ramp based on luminance, for terminals without blocks |
-| `contour` | Sobel edge detection, rendered as line art                           |
+| Mode      | Description                                                            |
+| --------- | ---------------------------------------------------------------------- |
+| `auto`    | Native graphics when supported, otherwise `full`. This is the default. |
+| `kitty`   | Kitty graphics. Unavailable requests warn and use glyphs.              |
+| `sixel`   | Sixel graphics. Unavailable requests warn and use glyphs.              |
+| `iterm2`  | iTerm2 graphics. Unavailable requests warn and use glyphs.             |
+| `full`    | All glyphs: block, quadrant, and extended                              |
+| `block`   | Block and quadrant elements, plus a subset of ASCII                    |
+| `geo`     | Block and quadrant elements, plus line segments only                   |
+| `ascii`   | Legacy density ramp based on luminance, for terminals without blocks   |
+| `contour` | Sobel edge detection, rendered as line art                             |
 
 To tune how many lines the `contour` mode draws, use `--edge-density`.
+
+Native graphics use the same fit, zoom, pan, margin, and background controls as glyph rendering. The
+selected color mode also applies to pixels, including grayscale and reduced palettes. `--print`,
+redirected output, plain mode, tmux, and GNU screen use glyph rendering. Animated GIF, WebP, and SVG
+use the same graphics selection as static images. Use `--image-mode full` to select glyph art.
 
 <!-- peek-skip -->
 
@@ -52,8 +62,8 @@ _The same photo in `contour` mode. It draws the Sobel edges as line art instead 
 
 ## Backgrounds
 
-An image with transparency needs a background to composite onto before peek renders it as ASCII art.
-Without one, transparent regions turn black, and dark content becomes invisible on a dark terminal.
+An image with transparency needs a background to composite onto before peek renders it. Without one,
+transparent regions turn black, and dark content becomes invisible on a dark terminal.
 
 To cycle through the backgrounds, press `b`. To pick one from the command line, use
 `--background <mode>`.
@@ -67,7 +77,8 @@ To cycle through the backgrounds, press `b`. To pick one from the command line, 
 
 ## Fit modes
 
-To cycle through the fit modes, press `f`.
+To cycle through the fit modes, press `f`. To select the initial fit, use `--fit contain`,
+`--fit width`, or `--fit height`.
 
 | Mode        | Behavior                                                                                 |
 | ----------- | ---------------------------------------------------------------------------------------- |
@@ -75,11 +86,30 @@ To cycle through the fit modes, press `f`.
 | `FitWidth`  | The image fills the terminal width. Its height grows freely, so you scroll vertically.   |
 | `FitHeight` | The image fills the terminal height. Its width grows freely, so you scroll horizontally. |
 
-Output to a pipe or with `--print` always uses `Contain`.
+Output to a pipe or with `--print` always uses containment. [PDF pages](pdf.md#read) also offer
+smart variants that trim near-white outer margins. Other image views use the corresponding ordinary
+fit.
 
 The regular [scroll keys](../keyboard-shortcuts.md#navigation) move along the axis that overflows.
 In `FitWidth`, they scroll vertically. In `FitHeight`, they scroll horizontally. The keys that jump
 to the top and bottom go to the top-left and bottom-right corners.
+
+## Rotation
+
+Press `r` to rotate 90° clockwise or `R` to rotate 90° counterclockwise. The current fit mode
+applies to the rotated dimensions. Each turn resets zoom to 1× and scrolling to the origin. Four
+turns restore the original orientation. Animated images keep playing from the current frame.
+
+To set the initial rotation, use a signed multiple of 90:
+
+```sh
+peek photo.jpg --rotate -90
+peek book.pdf --rotate 90 --fit width-smart
+```
+
+Positive angles turn clockwise. Negative angles turn counterclockwise. The default is `0`. Rotation
+affects image views and printed image rendering. It does not modify source files or extracted
+images. In text and table views, `r` and `R` keep their existing meanings.
 
 ## Zoom
 

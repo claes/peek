@@ -12,7 +12,7 @@
 //! [`crate::viewer::modes::RenderedTextMode`] for text documents. The
 //! renderer owns whatever per-page caching its source needs (decoded
 //! source bitmap for CBZ, rasterized effective grid for PDF) and
-//! returns the viewport-sized ASCII for the current zoom/scroll state;
+//! returns viewport pixels or glyphs for the current zoom and scroll state.
 //! [`PagedImageMode<R>`] handles navigation, zoom, pan, and the `Mode`
 //! impl itself but no longer caches rendered output of its own.
 //!
@@ -40,7 +40,7 @@ mod mode;
 mod text_mode;
 
 pub use mode::PagedImageMode;
-pub use text_mode::{PagedText, PagedTextReadMode};
+pub use text_mode::{PagedText, PagedTextReadMode, TextPage};
 
 /// Inputs that affect a single page's rendered output. Stored
 /// alongside the cached lines so the cache invalidates automatically
@@ -54,6 +54,7 @@ pub struct PageCacheKey {
     pub image_mode: ImageMode,
     pub background: Background,
     pub fit: FitMode,
+    pub rotation: crate::viewer::image_render::Rotation,
 }
 
 impl PageCacheKey {
@@ -65,6 +66,7 @@ impl PageCacheKey {
             image_mode: cfg.mode,
             background: cfg.background,
             fit: cfg.fit,
+            rotation: cfg.rotation,
         }
     }
 }
@@ -180,6 +182,14 @@ pub fn cycle_image_config(action: Action, cfg: &mut ImageConfig) -> Option<Handl
             cfg.mode = cfg.mode.prev();
             Some(Handled::Yes)
         }
+        Action::RotateClockwise => {
+            cfg.rotation = cfg.rotation.clockwise();
+            Some(Handled::Yes)
+        }
+        Action::RotateCounterclockwise => {
+            cfg.rotation = cfg.rotation.counterclockwise();
+            Some(Handled::Yes)
+        }
         Action::CycleFitMode => {
             cfg.fit = cfg.fit.next();
             Some(Handled::Yes)
@@ -208,10 +218,18 @@ pub const CYCLE_FIT_HELP: HelpEntry = (
     "Cycle fit (contain / width / height)",
 );
 
+/// Rotation controls shared by all image views.
+pub const ROTATION_HELP: HelpEntry = (
+    &[Action::RotateClockwise, Action::RotateCounterclockwise],
+    "Rotate 90° clockwise / counterclockwise",
+);
+
 /// Viewport-sized ASCII render of one page at the current zoom + pan
 /// state, plus the effective-grid dimensions (= base × zoom) so the
 /// caller can derive scroll bounds without measuring `lines` itself.
+#[derive(Clone)]
 pub struct PagedRender {
+    pub bitmap: Option<crate::viewer::image_render::BitmapFrame>,
     /// Rendered cells, sized to the visible viewport.
     pub lines: Vec<String>,
     /// Effective grid (base × zoom) in cells. Used for scroll bounds
@@ -231,6 +249,7 @@ pub struct PagedRender {
 /// every implementor.
 #[derive(Copy, Clone, Debug)]
 pub struct RenderArgs {
+    pub graphics: crate::viewer::image_render::GraphicsCapabilities,
     /// Unscaled viewport (`zoom = 1` base). Implementors multiply by
     /// `zoom.factor()` when sizing their source rasterisation.
     pub term: TermSize,
@@ -261,6 +280,11 @@ pub trait PageRenderer {
     /// Total page count.
     fn page_count(&self) -> usize;
 
+    /// Whether the fit cycle can include detected content bounds.
+    fn supports_smart_fit(&self) -> bool {
+        false
+    }
+
     /// Whether this renderer can honor [`RenderArgs::text_overlay`] —
     /// true only when the source carries a text layer with positions
     /// (PDF). Gates the `o` toggle and its help row so image-only
@@ -286,6 +310,7 @@ pub trait PageRenderer {
 pub fn image_placeholder(text: &str, term: TermSize) -> PagedRender {
     let cols = (text.len() as u32).max(1).min(term.cols);
     PagedRender {
+        bitmap: None,
         lines: vec![text.to_string()],
         effective_cols: cols,
         effective_rows: 1,
@@ -342,6 +367,7 @@ mod tests {
     #[test]
     fn image_config_help_pinned_to_handler() {
         let mut cfg = ImageConfig {
+            rotation: Default::default(),
             mode: ImageMode::from_str("block"),
             width: 0,
             background: Background::from_str("auto"),
@@ -352,7 +378,12 @@ mod tests {
         };
         // Every key the shared help rows advertise is one the handler
         // actually consumes.
-        for (keys, _) in [CYCLE_BACKGROUND_HELP, CYCLE_IMAGE_MODE_HELP, CYCLE_FIT_HELP] {
+        for (keys, _) in [
+            CYCLE_BACKGROUND_HELP,
+            CYCLE_IMAGE_MODE_HELP,
+            CYCLE_FIT_HELP,
+            ROTATION_HELP,
+        ] {
             for &action in keys {
                 assert!(
                     cycle_image_config(action, &mut cfg).is_some(),

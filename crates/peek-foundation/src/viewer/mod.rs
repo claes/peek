@@ -18,6 +18,7 @@ pub mod listing;
 pub mod logo_anim;
 pub mod modes;
 pub mod paged;
+pub mod profile;
 pub mod search;
 pub mod table;
 pub mod ui;
@@ -53,6 +54,8 @@ pub struct ComposeOpts {
     pub language: Option<String>,
     pub width: u32,
     pub margin: u32,
+    pub rotation: image_render::Rotation,
+    pub fit: Option<image_render::FitMode>,
     pub image_mode: String,
     pub background: String,
     pub edge_density: f32,
@@ -120,13 +123,14 @@ impl ComposeCtx {
 pub fn image_config(args: &ComposeOpts) -> crate::viewer::image_render::ImageConfig {
     use crate::viewer::image_render::{Background, FitMode, ImageConfig, ImageMode};
     ImageConfig {
+        rotation: args.rotation,
         mode: ImageMode::from_str(&args.image_mode),
         width: args.width,
         background: Background::from_str(&args.background),
         margin: args.margin,
         style_mode: args.color,
         edge_density: args.edge_density,
-        fit: FitMode::Contain,
+        fit: args.fit.unwrap_or(FitMode::Contain).ordinary(),
     }
 }
 

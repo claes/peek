@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use image::{DynamicImage, GenericImageView};
 use peek_io::InputSource;
@@ -55,12 +57,12 @@ pub fn compute_grid(
         return (cols, rows.clamp(1, MAX_FIT_CELLS));
     }
     let (cols, rows) = match fit {
-        FitMode::Contain => contain_grid(img_w, img_h, term, aspect),
-        FitMode::FitWidth => {
+        FitMode::Contain | FitMode::ContainSmart => contain_grid(img_w, img_h, term, aspect),
+        FitMode::FitWidth | FitMode::FitWidthSmart => {
             let rows = (img_h as f64 * term.cols as f64 / (img_w as f64 * aspect)) as u32;
             (term.cols.max(1), rows.max(1))
         }
-        FitMode::FitHeight => {
+        FitMode::FitHeight | FitMode::FitHeightSmart => {
             let cols = (img_w as f64 * term.rows as f64 * aspect / img_h as f64) as u32;
             (cols.max(1), term.rows.max(1))
         }
@@ -485,7 +487,7 @@ fn composite_onto(img: &DynamicImage, bg_fn: &dyn Fn(u32, u32) -> [u8; 3]) -> Dy
 }
 
 /// Apply alpha compositing with the given background mode.
-fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicImage {
+pub(crate) fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicImage {
     if !has_alpha(&img) && bg == Background::Auto {
         return img;
     }
@@ -502,14 +504,29 @@ fn composite_with_bg(img: DynamicImage, bg: Background) -> DynamicImage {
 /// (zoom = 1) cell grid — the fast path for `ImageView::render_prepared`
 /// when zoom = 1. `source` is the post-margin native-resolution image
 /// *before* alpha compositing; the zoom > 1 path crops the matching
-/// pixel ROI from it, then composites only that crop. Keeping `source`
+/// pixel ROI from it, then composites only that crop. Native preparation
+/// omits `composited` because it renders directly from source pixels. Keeping `source`
 /// pre-composite means animation prep stays cheap — compositing a
 /// full-res alpha frame every tick would be the dominant cost otherwise.
 pub struct PreparedImage {
-    pub composited: DynamicImage,
-    pub source: DynamicImage,
+    pub rotation: crate::viewer::image_render::Rotation,
+    pub composited: Option<DynamicImage>,
+    pub source: Arc<DynamicImage>,
     pub cols: u32,
     pub rows: u32,
+}
+
+pub(crate) fn rotate_pixels(
+    image: DynamicImage,
+    rotation: crate::viewer::image_render::Rotation,
+) -> DynamicImage {
+    use crate::viewer::image_render::Rotation;
+    match rotation {
+        Rotation::Deg0 => image,
+        Rotation::Deg90 => image.rotate90(),
+        Rotation::Deg180 => image.rotate180(),
+        Rotation::Deg270 => image.rotate270(),
+    }
 }
 
 /// Run the load → margin → resize → composite pipeline for a raster source.
@@ -523,19 +540,46 @@ pub fn prepare_raster(
 
 /// Run margin → resize → composite on an already-decoded image.
 pub fn prepare_decoded(img: DynamicImage, config: &ImageConfig, term: TermSize) -> PreparedImage {
-    let img = add_margin(img, config.margin);
-    let (img_w, img_h) = img.dimensions();
-    let (cols, rows) = compute_grid(img_w, img_h, term, config.width, config.fit);
+    prepare_shared(Arc::new(img), config, term)
+}
 
-    let (px_w, px_h) = match config.mode {
+/// Prepare shared source pixels without copying them when no padding is needed.
+pub fn prepare_shared(
+    img: Arc<DynamicImage>,
+    config: &ImageConfig,
+    term: TermSize,
+) -> PreparedImage {
+    let img = if config.margin == 0 {
+        img
+    } else {
+        Arc::new(add_margin(Arc::unwrap_or_clone(img), config.margin))
+    };
+    let (img_w, img_h) = config.rotation.dimensions(img.dimensions());
+    let (cols, rows) = compute_grid(img_w, img_h, term, config.width, config.fit);
+    if config.mode.is_native() {
+        return PreparedImage {
+            rotation: config.rotation,
+            source: img,
+            composited: None,
+            cols,
+            rows,
+        };
+    }
+
+    let (px_w, px_h) = match config.mode.glyph_fallback() {
         ImageMode::Ascii => (cols, rows),
         _ => (cols * CELL_W, rows * CELL_H),
     };
-    let resized = img.resize_exact(px_w, px_h, image::imageops::FilterType::Lanczos3);
+    let (source_w, source_h) = config.rotation.dimensions((px_w, px_h));
+    let resized = rotate_pixels(
+        img.resize_exact(source_w, source_h, image::imageops::FilterType::Lanczos3),
+        config.rotation,
+    );
     let composited = composite_with_bg(resized, config.background);
 
     PreparedImage {
-        composited,
+        rotation: config.rotation,
+        composited: Some(composited),
         source: img,
         cols,
         rows,
@@ -588,22 +632,33 @@ pub(crate) fn render_prepared_zoomed(
     let mut scroll_y = scroll_y;
     zv.clamp_scroll(&mut scroll_x, &mut scroll_y);
 
-    let roi = zv.pixel_roi(
-        prep.source.width(),
-        prep.source.height(),
-        scroll_x,
-        scroll_y,
-    );
-    let crop = prep.source.crop_imm(roi.x, roi.y, roi.w, roi.h);
+    let (source_w, source_h) = prep
+        .rotation
+        .dimensions((prep.source.width(), prep.source.height()));
+    let roi = zv.pixel_roi(source_w, source_h, scroll_x, scroll_y);
+    let crop = if prep.rotation.degrees() == 0 {
+        Some(prep.source.crop_imm(roi.x, roi.y, roi.w, roi.h))
+    } else {
+        None
+    };
 
     let full_window = GridWindow::full(viewport_cols, viewport_rows);
     let resize_to = |w: u32, h: u32| -> DynamicImage {
-        let resized = crop.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
+        let resized = if let Some(crop) = &crop {
+            crop.resize_exact(w, h, image::imageops::FilterType::Lanczos3)
+        } else {
+            super::super::native_render::resize_oriented_viewport(
+                &prep.source,
+                prep.rotation,
+                roi,
+                (w, h),
+            )
+        };
         // Source is held pre-composite so animation per-tick prep stays
         // cheap; composite the small viewport-sized crop here.
         composite_with_bg(resized, config.background)
     };
-    let lines = match config.mode {
+    let lines = match config.mode.glyph_fallback() {
         ImageMode::Ascii => {
             let target = resize_to(viewport_cols, viewport_rows);
             render_density(
@@ -626,7 +681,13 @@ pub(crate) fn render_prepared_zoomed(
                 config.style_mode,
             )
         }
-        ImageMode::Full | ImageMode::Block | ImageMode::Geo => {
+        ImageMode::Auto
+        | ImageMode::Kitty
+        | ImageMode::Sixel
+        | ImageMode::Iterm2
+        | ImageMode::Full
+        | ImageMode::Block
+        | ImageMode::Geo => {
             let target = resize_to(viewport_cols * CELL_W, viewport_rows * CELL_H);
             render_block_color(
                 &target,
@@ -658,16 +719,30 @@ pub fn render_prepared(
     config: &ImageConfig,
     window: GridWindow,
 ) -> Vec<String> {
-    match config.mode {
-        ImageMode::Ascii => render_density(
-            &prep.composited,
-            prep.cols,
-            prep.rows,
-            window,
-            config.style_mode,
-        ),
+    // Native preparation omits the glyph intermediate. Keep this public
+    // fallback valid even when a caller switches rendering strategies.
+    let fallback;
+    let composited = if let Some(image) = &prep.composited {
+        image
+    } else {
+        let (w, h) = if config.mode == ImageMode::Ascii {
+            (prep.cols, prep.rows)
+        } else {
+            (prep.cols * CELL_W, prep.rows * CELL_H)
+        };
+        fallback = composite_with_bg(
+            prep.source
+                .resize_exact(w, h, image::imageops::FilterType::Lanczos3),
+            config.background,
+        );
+        &fallback
+    };
+    match config.mode.glyph_fallback() {
+        ImageMode::Ascii => {
+            render_density(composited, prep.cols, prep.rows, window, config.style_mode)
+        }
         ImageMode::Contour => {
-            let edges = super::contour::detect_edges(&prep.composited, config.edge_density);
+            let edges = super::contour::detect_edges(composited, config.edge_density);
             render_contour(
                 &edges,
                 prep.cols,
@@ -677,8 +752,14 @@ pub fn render_prepared(
                 config.style_mode,
             )
         }
-        ImageMode::Full | ImageMode::Block | ImageMode::Geo => render_block_color(
-            &prep.composited,
+        ImageMode::Auto
+        | ImageMode::Kitty
+        | ImageMode::Sixel
+        | ImageMode::Iterm2
+        | ImageMode::Full
+        | ImageMode::Block
+        | ImageMode::Geo => render_block_color(
+            composited,
             prep.cols,
             prep.rows,
             window,
@@ -742,22 +823,22 @@ pub fn prepare_svg(
     config: &ImageConfig,
     term: TermSize,
     zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
 ) -> Result<PreparedImage> {
-    let (svg_w, svg_h) = super::svg::svg_dimensions(source)?;
-    prepare_svg_inner(
-        |w, h| super::svg::rasterize_svg(source, w, h),
-        svg_w,
-        svg_h,
+    let tree = super::svg::load_svg(source)?;
+    let size = tree.size();
+    prepare_svg_tree(
+        &tree,
+        size.width().max(1.0) as u32,
+        size.height().max(1.0) as u32,
         config,
         term,
         zoom_bucket,
+        native_cells,
     )
 }
 
-/// Like [`prepare_svg`] but rasterizes from in-memory SVG bytes — used by
-/// the SVG animation pipeline, which mints a fresh document per frame.
-/// The caller supplies the SVG's intrinsic pixel dimensions (typically
-/// computed once at decode time via `svg::svg_dimensions`).
+/// Rasterize one animation frame at glyph or actual terminal pixel resolution.
 pub fn prepare_svg_bytes(
     bytes: &[u8],
     svg_w: u32,
@@ -765,32 +846,50 @@ pub fn prepare_svg_bytes(
     config: &ImageConfig,
     term: TermSize,
     zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
+) -> Result<PreparedImage> {
+    let tree = super::svg::parse_svg_bytes(bytes)?;
+    prepare_svg_tree(&tree, svg_w, svg_h, config, term, zoom_bucket, native_cells)
+}
+
+/// Reuse a validated first-frame tree without reparsing or reshaping its text.
+pub(crate) fn prepare_svg_tree(
+    tree: &resvg::usvg::Tree,
+    svg_w: u32,
+    svg_h: u32,
+    config: &ImageConfig,
+    term: TermSize,
+    zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
 ) -> Result<PreparedImage> {
     prepare_svg_inner(
-        |w, h| super::svg::rasterize_svg_bytes(bytes, w, h),
+        |w, h| super::svg::rasterize_tree(tree, w, h),
         svg_w,
         svg_h,
         config,
         term,
         zoom_bucket,
+        native_cells,
     )
 }
 
-fn prepare_svg_inner(
+pub(crate) fn prepare_svg_inner(
     rasterize: impl FnOnce(u32, u32) -> Result<DynamicImage>,
     svg_w: u32,
     svg_h: u32,
     config: &ImageConfig,
     term: TermSize,
     zoom_bucket: u32,
+    native_cells: Option<(u32, u32)>,
 ) -> Result<PreparedImage> {
     let margin = config.margin;
     let padded_w = svg_w + margin * 2;
     let padded_h = svg_h + margin * 2;
-    let (cols, rows) = compute_grid(padded_w, padded_h, term, config.width, config.fit);
+    let (oriented_w, oriented_h) = config.rotation.dimensions((padded_w, padded_h));
+    let (cols, rows) = compute_grid(oriented_w, oriented_h, term, config.width, config.fit);
 
     let bucket = zoom_bucket.max(1);
-    let (base_px_w, base_px_h) = match config.mode {
+    let (base_px_w, base_px_h) = match config.mode.glyph_fallback() {
         ImageMode::Ascii => (cols, rows),
         _ => (cols * CELL_W, rows * CELL_H),
     };
@@ -800,8 +899,21 @@ fn prepare_svg_inner(
     // terminal grid times a deep zoom bucket would otherwise reach
     // multi-GB pixmaps. Past the cap zoom still works, the crop just
     // upscales instead of re-rasterising sharper.
-    let px_w = cap_raster_axis(base_px_w, bucket);
-    let px_h = cap_raster_axis(base_px_h, bucket);
+    let (original_base_w, original_base_h) = config.rotation.dimensions((base_px_w, base_px_h));
+    let (px_w, px_h) = if let Some((cw, ch)) = native_cells.filter(|_| config.mode.is_native()) {
+        let dimensions = crate::types::image::native_render::bounded_pixels(
+            cols.saturating_mul(bucket),
+            rows.saturating_mul(bucket),
+            cw,
+            ch,
+        );
+        config.rotation.dimensions(dimensions)
+    } else {
+        (
+            cap_raster_axis(original_base_w, bucket),
+            cap_raster_axis(original_base_h, bucket),
+        )
+    };
     let scale_x = px_w as f64 / padded_w as f64;
     let scale_y = px_h as f64 / padded_h as f64;
     let target_margin_x = (margin as f64 * scale_x).round() as u32;
@@ -810,32 +922,46 @@ fn prepare_svg_inner(
     let inner_h = px_h.saturating_sub(target_margin_y * 2).max(1);
 
     let inner = rasterize(inner_w, inner_h)?;
-    let mut canvas = image::RgbaImage::new(px_w, px_h);
-    let offset_x = (px_w - inner_w) / 2;
-    let offset_y = (px_h - inner_h) / 2;
-    image::imageops::overlay(
-        &mut canvas,
-        &inner.to_rgba8(),
-        offset_x as i64,
-        offset_y as i64,
-    );
-    let pre_composite = DynamicImage::ImageRgba8(canvas);
+    let pre_composite = if margin == 0 {
+        inner
+    } else {
+        let mut canvas = image::RgbaImage::new(px_w, px_h);
+        let offset_x = (px_w - inner_w) / 2;
+        let offset_y = (px_h - inner_h) / 2;
+        image::imageops::overlay(
+            &mut canvas,
+            &inner.to_rgba8(),
+            offset_x as i64,
+            offset_y as i64,
+        );
+        DynamicImage::ImageRgba8(canvas)
+    };
 
     // `composited` drives the zoom = 1 fast path so it must stay at
     // base dims. When the source bitmap is bucket-upscaled, resize it
     // down for the composite. Skip the resize at bucket = 1 — the
     // source already matches the base grid.
-    let composited_pre = if bucket == 1 {
-        pre_composite.clone()
+    let composited = if config.mode.is_native() {
+        None
     } else {
-        let resized =
-            pre_composite.resize_exact(base_px_w, base_px_h, image::imageops::FilterType::Lanczos3);
-        DynamicImage::ImageRgba8(resized.to_rgba8())
+        let resized = if bucket == 1 {
+            pre_composite.clone()
+        } else {
+            pre_composite.resize_exact(
+                original_base_w,
+                original_base_h,
+                image::imageops::FilterType::Lanczos3,
+            )
+        };
+        Some(composite_with_bg(
+            rotate_pixels(resized, config.rotation),
+            config.background,
+        ))
     };
-    let composited = composite_with_bg(composited_pre, config.background);
 
     Ok(PreparedImage {
-        source: pre_composite,
+        rotation: config.rotation,
+        source: Arc::new(pre_composite),
         composited,
         cols,
         rows,
@@ -846,6 +972,71 @@ fn prepare_svg_inner(
 mod tests {
     use super::*;
     use crate::viewer::cell_size;
+
+    #[test]
+    fn svg_native_raster_matches_terminal_pixels_and_rotation() {
+        let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="red"/></svg>"#;
+        let term = cell_size::term_size(80, 40);
+        let mut config = ImageConfig {
+            rotation: Default::default(),
+            mode: ImageMode::Kitty,
+            width: 0,
+            background: Background::White,
+            margin: 0,
+            style_mode: StyleMode::TrueColor,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        };
+        for rotation in [
+            crate::viewer::image_render::Rotation::Deg0,
+            crate::viewer::image_render::Rotation::Deg90,
+        ] {
+            config.rotation = rotation;
+            for cells in [(10, 20), (100, 200)] {
+                let prep =
+                    prepare_svg_bytes(bytes, 100, 50, &config, term, 1, Some(cells)).unwrap();
+                let expected = crate::types::image::native_render::bounded_pixels(
+                    prep.cols, prep.rows, cells.0, cells.1,
+                );
+                assert_eq!(rotation.dimensions(prep.source.dimensions()), expected);
+                assert!(prep.composited.is_none());
+                assert!(prep.source.width() <= 4096 && prep.source.height() <= 4096);
+            }
+        }
+        config.mode = ImageMode::Full;
+        let glyphs = prepare_svg_bytes(bytes, 100, 50, &config, term, 1, None).unwrap();
+        let with_cells =
+            prepare_svg_bytes(bytes, 100, 50, &config, term, 1, Some((10, 20))).unwrap();
+        assert_eq!(glyphs.source.as_bytes(), with_cells.source.as_bytes());
+    }
+
+    #[test]
+    fn native_preparation_shares_unpadded_pixels() {
+        let source = Arc::new(DynamicImage::new_rgba8(64, 96));
+        let config = ImageConfig {
+            rotation: Default::default(),
+            mode: ImageMode::Kitty,
+            width: 0,
+            background: Background::White,
+            margin: 0,
+            style_mode: StyleMode::TrueColor,
+            edge_density: 0.1,
+            fit: FitMode::Contain,
+        };
+        let prep = prepare_shared(Arc::clone(&source), &config, cell_size::term_size(80, 40));
+        assert!(Arc::ptr_eq(&source, &prep.source));
+        assert!(prep.composited.is_none());
+        let padded = prepare_shared(
+            Arc::clone(&source),
+            &ImageConfig {
+                margin: 2,
+                ..config
+            },
+            cell_size::term_size(80, 40),
+        );
+        assert!(!Arc::ptr_eq(&source, &padded.source));
+        assert_eq!((padded.source.width(), padded.source.height()), (68, 100));
+    }
 
     #[test]
     fn extreme_aspect_grid_is_clamped_and_proportionate() {

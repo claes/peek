@@ -226,6 +226,16 @@ pub type OverlayCells = HashMap<u32, Vec<OverlayCell>>;
 /// `margin` is the image-pipeline margin in source pixels (each side)
 /// — the page bitmap sits inset by it inside `map.src_w` × `map.src_h`.
 pub(crate) fn layout(words: &PageWords, map: &GridMap, margin: u32) -> OverlayCells {
+    layout_fitted(words, map, margin, super::viewport::ContentBounds::PAGE)
+}
+
+/// Apply the same content origin as the raster without copying word strings.
+pub(super) fn layout_fitted(
+    words: &PageWords,
+    map: &GridMap,
+    margin: u32,
+    bounds: super::viewport::ContentBounds,
+) -> OverlayCells {
     let mut out: OverlayCells = HashMap::new();
     if words.page_w <= 0.0 || words.page_h <= 0.0 || map.src_w == 0 || map.src_h == 0 {
         return out;
@@ -234,11 +244,15 @@ pub(crate) fn layout(words: &PageWords, map: &GridMap, margin: u32) -> OverlayCe
     let bitmap_h = map.src_h.saturating_sub(margin * 2).max(1) as f32;
     // Page pt → effective cell, composed from pt → source px → cell.
     let cell_x = |pt: f32| -> f32 {
-        let px = margin as f32 + pt * bitmap_w / words.page_w;
+        let px = margin as f32
+            + (pt - words.page_w * bounds.left as f32) * bitmap_w
+                / (words.page_w * (bounds.right - bounds.left) as f32);
         px * map.effective_cols as f32 / map.src_w as f32
     };
     let cell_y = |pt: f32| -> f32 {
-        let px = margin as f32 + pt * bitmap_h / words.page_h;
+        let px = margin as f32
+            + (pt - words.page_h * bounds.top as f32) * bitmap_h
+                / (words.page_h * (bounds.bottom - bounds.top) as f32);
         px * map.effective_rows as f32 / map.src_h as f32
     };
 

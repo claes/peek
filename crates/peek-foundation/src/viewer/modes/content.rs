@@ -322,7 +322,11 @@ impl Mode for ContentMode {
         let mut renderer = self.window_renderer();
         let (styled, top_logical, total) = renderer.prepare(ctx, rows)?;
         let lines = renderer.emit(ctx, rows, &styled, top_logical, total);
-        let window = Window { lines, total };
+        let window = Window {
+            bitmap: None,
+            lines,
+            total,
+        };
         // After the active branch is materialized (raw line count is
         // always known; pretty count becomes known on first render),
         // re-clamp top so a window resize / theme cycle that changed
