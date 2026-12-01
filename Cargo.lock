@@ -2477,6 +2477,7 @@ dependencies = [
  "peek-types",
  "serde_json",
  "syntect",
+ "tempfile",
 ]
 
 [[package]]
@@ -2515,6 +2516,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syntect",
+ "unicode-segmentation",
  "unicode-width",
 ]
 
