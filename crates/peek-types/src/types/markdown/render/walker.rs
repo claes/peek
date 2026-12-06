@@ -42,10 +42,9 @@ pub(super) struct Walker<'a> {
     /// (real Paragraph wrappers) keep the gap.
     leaf_implicit: bool,
     containers: Vec<Container>,
-    /// Set after an Item closes so the next implicit leaf opening
-    /// (the next item's tight body) skips the inter-block blank line.
-    /// Loose lists naturally space themselves via explicit Paragraph
-    /// events outside the close-item suppress window.
+    /// Skip the next block's automatic separator when a container has
+    /// already handled spacing. Lists keep candidate separators until
+    /// their paragraph events reveal whether they are loose or tight.
     suppress_next_blank: bool,
     /// Some while a Table is open. Cells route inline events into the
     /// builder's current_cell buffer; End(Table) renders the result.
@@ -103,6 +102,11 @@ enum Container {
     /// counter so each item can mint the next marker.
     List {
         ordered: Option<u64>,
+        loose: bool,
+        has_item: bool,
+        /// Candidate separator rows remain until the parser reveals
+        /// whether this list wraps its direct paragraphs explicitly.
+        separators: Vec<usize>,
     },
     /// List item. `marker` is the first-line bullet / number, padded
     /// to its display width on continuation rows.
@@ -144,7 +148,18 @@ impl<'a> Walker<'a> {
 
     pub(super) fn event(&mut self, ev: Event<'_>) {
         match ev {
-            Event::Start(Tag::Paragraph) => self.open_leaf(Leaf::Paragraph),
+            Event::Start(Tag::Paragraph) => {
+                if matches!(self.containers.last(), Some(Container::Item { .. }))
+                    && let Some(Container::List { loose, .. }) = self
+                        .containers
+                        .iter_mut()
+                        .rev()
+                        .find(|c| matches!(c, Container::List { .. }))
+                {
+                    *loose = true;
+                }
+                self.open_leaf(Leaf::Paragraph);
+            }
             Event::End(TagEnd::Paragraph) => self.close_leaf(),
 
             Event::Start(Tag::Heading { level, .. }) => self.open_leaf(Leaf::Heading(level)),
@@ -376,13 +391,24 @@ impl<'a> Walker<'a> {
     }
 
     fn push_list(&mut self, start: Option<u64>) {
-        self.containers.push(Container::List { ordered: start });
+        self.containers.push(Container::List {
+            ordered: start,
+            loose: false,
+            has_item: false,
+            separators: Vec::new(),
+        });
     }
 
     fn pop_list(&mut self) {
         // Should always pop a List; ignore mismatch defensively.
-        if let Some(Container::List { .. }) = self.containers.last() {
-            self.containers.pop();
+        if matches!(self.containers.last(), Some(Container::List { .. }))
+            && let Some(Container::List {
+                loose: false,
+                separators,
+                ..
+            }) = self.containers.pop()
+        {
+            self.remove_list_separators(&separators);
         }
         // Once we exit the list, the next block (paragraph, second
         // list, blockquote) wants the normal blank-line separator —
@@ -391,17 +417,33 @@ impl<'a> Walker<'a> {
     }
 
     fn open_item(&mut self) {
-        let marker = match self.containers.iter_mut().rev().find_map(|c| match c {
-            Container::List { ordered } => Some(ordered),
-            _ => None,
-        }) {
-            Some(Some(n)) => {
-                let marker = format!("{n}. ");
-                *n += 1;
-                marker
+        let (marker, separate) = match self.containers.last_mut() {
+            Some(Container::List {
+                ordered, has_item, ..
+            }) => {
+                let separate = *has_item;
+                *has_item = true;
+                let marker = match ordered {
+                    Some(n) => {
+                        let marker = format!("{n}. ");
+                        *n += 1;
+                        marker
+                    }
+                    None => "• ".to_string(),
+                };
+                (marker, separate)
             }
-            _ => "• ".to_string(),
+            _ => ("• ".to_string(), false),
         };
+        if separate {
+            let prefix = self.continuation_prefix();
+            let index = self.out.len();
+            self.out.push(prefix.trim_end().to_string());
+            if let Some(Container::List { separators, .. }) = self.containers.last_mut() {
+                separators.push(index);
+            }
+            self.suppress_next_blank = true;
+        }
         self.containers.push(Container::Item {
             marker,
             marker_consumed: false,
@@ -419,6 +461,25 @@ impl<'a> Walker<'a> {
             self.containers.pop();
         }
         self.suppress_next_blank = true;
+    }
+
+    /// Compact only this list's output, once. Repeated Vec::remove calls
+    /// would shift the remaining rows for every item in a large tight list.
+    fn remove_list_separators(&mut self, separators: &[usize]) {
+        let Some(&first) = separators.first() else {
+            return;
+        };
+        let mut next = separators.iter().peekable();
+        let mut removed = 0;
+        for read in first..self.out.len() {
+            if next.peek().is_some_and(|&&index| index == read) {
+                next.next();
+                removed += 1;
+            } else if removed > 0 {
+                self.out.swap(read, read - removed);
+            }
+        }
+        self.out.truncate(self.out.len() - removed);
     }
 
     fn push_inline_attr(&mut self, attr: Attr) {

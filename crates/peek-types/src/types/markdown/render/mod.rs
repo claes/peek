@@ -179,6 +179,53 @@ mod tests {
     }
 
     #[test]
+    fn loose_lists_preserve_item_and_paragraph_spacing() {
+        // Fixture sections 7, 18, and 28.
+        assert_eq!(render_plain("- first\n- second\n"), ["• first", "• second"]);
+        assert_eq!(
+            render_plain("- first\n\n- second\n"),
+            ["• first", "", "• second"]
+        );
+        assert_eq!(
+            render_plain("3. first\n\n4. second\n"),
+            ["3. first", "", "4. second"]
+        );
+        assert_eq!(
+            render_plain("- first\n\n  another paragraph\n\n- second\n"),
+            ["• first", "", "  another paragraph", "", "• second"]
+        );
+    }
+
+    #[test]
+    fn nested_lists_determine_spacing_independently() {
+        let out = render_plain("- outer\n  - inner one\n\n  - inner two\n- next\n");
+        assert_eq!(
+            out,
+            ["• outer", "  • inner one", "", "  • inner two", "• next"]
+        );
+        let out = render_plain("- outer\n\n  - inner one\n  - inner two\n\n- next\n");
+        assert_eq!(
+            out,
+            [
+                "• outer",
+                "",
+                "  • inner one",
+                "  • inner two",
+                "",
+                "• next"
+            ]
+        );
+    }
+
+    #[test]
+    fn loose_list_spacing_can_be_revealed_by_a_later_item() {
+        let out = render_plain("- ```text\n  code\n  ```\n\n- later\n");
+        let code = out.iter().position(|row| row.contains("code")).unwrap();
+        let later = out.iter().position(|row| row.contains("later")).unwrap();
+        assert_eq!(later, code + 2, "{out:?}");
+    }
+
+    #[test]
     fn hard_breaks_start_new_rows_and_soft_breaks_reflow() {
         // Fixture sections 6 and 15; CommonMark 0.31.2 hard/soft line breaks.
         for separator in ["  \n", "\\\n"] {
