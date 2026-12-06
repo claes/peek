@@ -1,4 +1,4 @@
-//! Event walker. Tracks the open container stack (lists, blockquotes)
+//! Event walker. Tracks open lists, blockquotes, and footnote definitions
 //! plus the current leaf block (paragraph, heading) and emits each
 //! block through the wrap helper with the right prefix chain.
 //!
@@ -14,12 +14,15 @@ use peek_theme::{Attr, PeekTheme, PeekThemeName, StyleMode, ThemeManager, displa
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
 use super::table;
-use super::wrap::wrap_with_prefix;
+use super::wrap::{InlineText, wrap_with_prefixes};
 use crate::viewer::highlight_lines;
+use crate::viewer::ui::expand_tabs;
+
+const FOOTNOTE_INDENT: &str = "    ";
 
 pub(super) struct Walker<'a> {
     out: Vec<String>,
-    pending: String,
+    pending: InlineText,
     width: usize,
     theme: &'a PeekTheme,
     style_mode: StyleMode,
@@ -30,6 +33,9 @@ pub(super) struct Walker<'a> {
     /// link or image. End(Link/Image) pops the entry and appends a
     /// ` (url)` suffix in muted style when the URL is informative.
     inline_targets: Vec<InlineTarget>,
+    /// Nesting depth of each active attribute. A terminal's SGR state is
+    /// flat, so only the outermost close may disable an attribute.
+    inline_attrs: Vec<(Attr, usize)>,
     /// `true` when the current leaf was opened implicitly (a tight
     /// list item's bare Text triggered it), `false` for an explicit
     /// Paragraph / Heading event. Used to decide whether a nested
@@ -38,18 +44,13 @@ pub(super) struct Walker<'a> {
     /// (real Paragraph wrappers) keep the gap.
     leaf_implicit: bool,
     containers: Vec<Container>,
-    /// Set after an Item closes so the next implicit leaf opening
-    /// (the next item's tight body) skips the inter-block blank line.
-    /// Loose lists naturally space themselves via explicit Paragraph
-    /// events outside the close-item suppress window.
+    /// Skip the next block's automatic separator when a container has
+    /// already handled spacing. Lists keep candidate separators until
+    /// their paragraph events reveal whether they are loose or tight.
     suppress_next_blank: bool,
     /// Some while a Table is open. Cells route inline events into the
     /// builder's current_cell buffer; End(Table) renders the result.
     table: Option<TableBuilder>,
-    /// One-shot prefix consumed by the next emitted block's first
-    /// line. Used by footnote definitions to inject the `[^label]: `
-    /// header onto the inner Paragraph's first wrapped row.
-    pending_first_line: Option<String>,
     /// Nesting depth of open `Blockquote` containers. The container
     /// stack already tracks this; we mirror it here so the
     /// outermost-close finalizer can paint the highlight without
@@ -92,13 +93,17 @@ enum InlineTarget {
     Image { url: String },
 }
 
-/// An open container — list, list item, or blockquote. Stacked so
+/// An open block container. Stacked so
 /// nesting is just push/pop and the prefix chain is the concatenation.
 enum Container {
-    /// Active list. Contributes no prefix; only holds the ordered
-    /// counter so each item can mint the next marker.
+    /// Active list. Owns numbering and spacing without adding a prefix.
     List {
         ordered: Option<u64>,
+        loose: bool,
+        has_item: bool,
+        /// Candidate separator rows remain until the parser reveals
+        /// whether this list wraps its direct paragraphs explicitly.
+        separators: Vec<usize>,
     },
     /// List item. `marker` is the first-line bullet / number, padded
     /// to its display width on continuation rows.
@@ -107,6 +112,11 @@ enum Container {
         marker_consumed: bool,
     },
     Blockquote,
+    /// Keep every block in a definition indented after its first label.
+    Footnote {
+        marker: String,
+        marker_consumed: bool,
+    },
 }
 
 impl<'a> Walker<'a> {
@@ -119,7 +129,7 @@ impl<'a> Walker<'a> {
     ) -> Self {
         Self {
             out: Vec::new(),
-            pending: String::new(),
+            pending: InlineText::default(),
             width,
             theme,
             style_mode,
@@ -127,11 +137,11 @@ impl<'a> Walker<'a> {
             theme_name,
             leaf: None,
             inline_targets: Vec::new(),
+            inline_attrs: Vec::new(),
             leaf_implicit: false,
             containers: Vec::new(),
             suppress_next_blank: false,
             table: None,
-            pending_first_line: None,
             bq_depth: 0,
             bq_outer_start: 0,
         }
@@ -139,7 +149,18 @@ impl<'a> Walker<'a> {
 
     pub(super) fn event(&mut self, ev: Event<'_>) {
         match ev {
-            Event::Start(Tag::Paragraph) => self.open_leaf(Leaf::Paragraph),
+            Event::Start(Tag::Paragraph) => {
+                if matches!(self.containers.last(), Some(Container::Item { .. }))
+                    && let Some(Container::List { loose, .. }) = self
+                        .containers
+                        .iter_mut()
+                        .rev()
+                        .find(|c| matches!(c, Container::List { .. }))
+                {
+                    *loose = true;
+                }
+                self.open_leaf(Leaf::Paragraph);
+            }
             Event::End(TagEnd::Paragraph) => self.close_leaf(),
 
             Event::Start(Tag::Heading { level, .. }) => self.open_leaf(Leaf::Heading(level)),
@@ -147,6 +168,11 @@ impl<'a> Walker<'a> {
 
             Event::Start(Tag::List(start)) => {
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
+                if self.emit_unused_item_marker() {
+                    // Give a parent with no paragraph its own marker row.
+                    self.suppress_next_blank = true;
+                }
                 self.push_list(start);
             }
             Event::End(TagEnd::List(_)) => self.pop_list(),
@@ -159,6 +185,7 @@ impl<'a> Walker<'a> {
 
             Event::Start(Tag::BlockQuote(_)) => {
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 // Insert the inter-block blank with the pre-push prefix
                 // (rail-free), then push the BQ container and suppress
                 // the first inner leaf's blank — otherwise the BQ would
@@ -184,6 +211,7 @@ impl<'a> Walker<'a> {
 
             Event::Start(Tag::Table(alignments)) => {
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 self.maybe_blank_separator();
                 self.table = Some(TableBuilder {
                     alignments,
@@ -235,7 +263,7 @@ impl<'a> Walker<'a> {
             Event::End(TagEnd::TableCell) => {
                 if let Some(t) = &mut self.table {
                     let cell = std::mem::take(&mut self.pending);
-                    t.current_row.push(cell);
+                    t.current_row.push(cell.text);
                     t.in_cell = false;
                     self.leaf = None;
                 }
@@ -247,6 +275,7 @@ impl<'a> Walker<'a> {
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 self.maybe_blank_separator();
                 self.leaf = Some(Leaf::CodeBlock { lang });
                 self.leaf_implicit = false;
@@ -262,24 +291,27 @@ impl<'a> Walker<'a> {
                 self.ensure_leaf_for_inline();
                 if self.leaf.is_some() {
                     let txt = format!("[^{label}]");
-                    self.pending.push_str(&self.theme.paint_accent(&txt));
+                    self.pending.push_painted(&self.theme.paint_accent(&txt));
                 }
             }
 
             Event::Start(Tag::FootnoteDefinition(label)) => {
-                // pulldown wraps the definition content in its own
-                // Paragraph; let that flow through normally and inject
-                // the label as a one-shot first-line prefix.
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 self.maybe_blank_separator();
-                let label = format!("[^{label}]: ");
-                self.pending_first_line = Some(self.theme.paint_accent(&label));
-                // The inner Paragraph's open_leaf would otherwise add
-                // a second blank on top of the one we just emitted.
+                self.containers.push(Container::Footnote {
+                    marker: format!("[^{label}]: "),
+                    marker_consumed: false,
+                });
                 self.suppress_next_blank = true;
             }
             Event::End(TagEnd::FootnoteDefinition) => {
-                self.pending_first_line = None;
+                self.flush_open_leaf();
+                self.emit_unused_footnote_label();
+                if matches!(self.containers.last(), Some(Container::Footnote { .. })) {
+                    self.containers.pop();
+                }
+                self.suppress_next_blank = false;
             }
 
             Event::Start(Tag::Emphasis) => self.push_inline_attr(Attr::Italic),
@@ -304,7 +336,12 @@ impl<'a> Walker<'a> {
             Event::Text(text) => {
                 self.ensure_leaf_for_inline();
                 if self.leaf.is_some() {
-                    self.pending.push_str(&text);
+                    if matches!(self.leaf, Some(Leaf::CodeBlock { .. })) || !text.contains('\n') {
+                        self.pending.push_str(&text);
+                    } else {
+                        // Decoded entity newlines are prose whitespace, not hard breaks.
+                        self.pending.push_str(&text.replace('\n', " "));
+                    }
                 }
             }
             Event::Code(code) => {
@@ -312,12 +349,15 @@ impl<'a> Walker<'a> {
                 // events, not Code.
                 self.ensure_leaf_for_inline();
                 if self.leaf.is_some() {
-                    self.pending.push_str(&self.theme.paint_code_inline(&code));
+                    let code = expand_tabs(&code);
+                    self.pending
+                        .push_literal(&self.theme.paint_code_inline(&code));
                 }
             }
-            Event::SoftBreak | Event::HardBreak if self.leaf.is_some() => {
+            Event::SoftBreak if self.leaf.is_some() => {
                 self.pending.push(' ');
             }
+            Event::HardBreak if self.leaf.is_some() => self.pending.push('\n'),
             _ => {}
         }
     }
@@ -337,33 +377,50 @@ impl<'a> Walker<'a> {
         self.leaf = Some(leaf);
         self.leaf_implicit = false;
         self.pending.clear();
+        if matches!(self.leaf, Some(Leaf::Heading(_))) {
+            // Track the heading foreground as the parent style of inline spans.
+            self.pending
+                .push_str(&self.style_mode.fg_seq(self.theme.heading));
+        }
     }
 
     fn close_leaf(&mut self) {
         let Some(leaf) = self.leaf.take() else {
             return;
         };
-        let body = std::mem::take(&mut self.pending);
+        let mut body = std::mem::take(&mut self.pending);
         match &leaf {
             Leaf::Paragraph => self.emit_lines(&body),
             Leaf::Heading(level) => {
-                self.emit_lines(&style_heading(&body, *level, self.theme));
+                body.push_str(self.style_mode.reset_fg());
+                self.emit_lines(&body);
                 if matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
                     self.emit_heading_underline(*level);
                 }
             }
-            Leaf::CodeBlock { lang } => self.emit_code_block(&body, lang),
+            Leaf::CodeBlock { lang } => self.emit_code_block(&body.text, lang),
         }
     }
 
     fn push_list(&mut self, start: Option<u64>) {
-        self.containers.push(Container::List { ordered: start });
+        self.containers.push(Container::List {
+            ordered: start,
+            loose: false,
+            has_item: false,
+            separators: Vec::new(),
+        });
     }
 
     fn pop_list(&mut self) {
         // Should always pop a List; ignore mismatch defensively.
-        if let Some(Container::List { .. }) = self.containers.last() {
-            self.containers.pop();
+        if matches!(self.containers.last(), Some(Container::List { .. }))
+            && let Some(Container::List {
+                loose: false,
+                separators,
+                ..
+            }) = self.containers.pop()
+        {
+            self.remove_list_separators(&separators);
         }
         // Once we exit the list, the next block (paragraph, second
         // list, blockquote) wants the normal blank-line separator —
@@ -372,17 +429,33 @@ impl<'a> Walker<'a> {
     }
 
     fn open_item(&mut self) {
-        let marker = match self.containers.iter_mut().rev().find_map(|c| match c {
-            Container::List { ordered } => Some(ordered),
-            _ => None,
-        }) {
-            Some(Some(n)) => {
-                let marker = format!("{n}. ");
-                *n += 1;
-                marker
+        let (marker, separate) = match self.containers.last_mut() {
+            Some(Container::List {
+                ordered, has_item, ..
+            }) => {
+                let separate = *has_item;
+                *has_item = true;
+                let marker = match ordered {
+                    Some(n) => {
+                        let marker = format!("{n}. ");
+                        *n += 1;
+                        marker
+                    }
+                    None => "• ".to_string(),
+                };
+                (marker, separate)
             }
-            _ => "• ".to_string(),
+            _ => ("• ".to_string(), false),
         };
+        if separate {
+            let prefix = self.continuation_prefix();
+            let index = self.out.len();
+            self.out.push(prefix.trim_end().to_string());
+            if let Some(Container::List { separators, .. }) = self.containers.last_mut() {
+                separators.push(index);
+            }
+            self.suppress_next_blank = true;
+        }
         self.containers.push(Container::Item {
             marker,
             marker_consumed: false,
@@ -396,22 +469,86 @@ impl<'a> Walker<'a> {
         if self.leaf.is_some() {
             self.close_leaf();
         }
+        self.emit_unused_item_marker();
         if let Some(Container::Item { .. }) = self.containers.last() {
             self.containers.pop();
         }
         self.suppress_next_blank = true;
     }
 
+    /// An empty item still owns a visible marker. Use the normal prefix
+    /// path so nested indentation and blockquote rails remain intact.
+    fn emit_unused_item_marker(&mut self) -> bool {
+        if matches!(
+            self.containers.last(),
+            Some(Container::Item {
+                marker_consumed: false,
+                ..
+            })
+        ) {
+            self.emit_lines(&InlineText::default());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A block-first or empty definition needs a label row before its
+    /// contents. Paragraph-first definitions keep the label inline.
+    fn emit_unused_footnote_label(&mut self) {
+        if matches!(
+            self.containers.last(),
+            Some(Container::Footnote {
+                marker_consumed: false,
+                ..
+            })
+        ) {
+            self.emit_lines(&InlineText::default());
+            self.suppress_next_blank = true;
+        }
+    }
+
+    /// Compact only this list's output, once. Repeated Vec::remove calls
+    /// would shift the remaining rows for every item in a large tight list.
+    fn remove_list_separators(&mut self, separators: &[usize]) {
+        let Some(&first) = separators.first() else {
+            return;
+        };
+        let mut next = separators.iter().peekable();
+        let mut removed = 0;
+        for read in first..self.out.len() {
+            if next.peek().is_some_and(|&&index| index == read) {
+                next.next();
+                removed += 1;
+            } else if removed > 0 {
+                self.out.swap(read, read - removed);
+            }
+        }
+        self.out.truncate(self.out.len() - removed);
+    }
+
     fn push_inline_attr(&mut self, attr: Attr) {
         self.ensure_leaf_for_inline();
         if self.leaf.is_some() {
-            self.pending.push_str(self.style_mode.attr_open(attr));
+            if let Some((_, depth)) = self.inline_attrs.iter_mut().find(|(open, _)| *open == attr) {
+                *depth += 1;
+            } else {
+                self.pending.push_str(self.style_mode.attr_open(attr));
+                self.inline_attrs.push((attr, 1));
+            }
         }
     }
 
     fn pop_inline_attr(&mut self, attr: Attr) {
-        if self.leaf.is_some() {
-            self.pending.push_str(self.style_mode.attr_close(attr));
+        if self.leaf.is_some()
+            && let Some(index) = self.inline_attrs.iter().position(|(open, _)| *open == attr)
+        {
+            let depth = &mut self.inline_attrs[index].1;
+            *depth -= 1;
+            if *depth == 0 {
+                self.inline_attrs.remove(index);
+                self.pending.push_str(self.style_mode.attr_close(attr));
+            }
         }
     }
 
@@ -425,16 +562,12 @@ impl<'a> Walker<'a> {
         let suppress_suffix =
             matches!(link_type, LinkType::Autolink | LinkType::Email) || url.is_empty();
         let url = if suppress_suffix { String::new() } else { url };
-        self.pending
-            .push_str(self.style_mode.attr_open(Attr::Underline));
+        self.push_inline_attr(Attr::Underline);
         self.inline_targets.push(InlineTarget::Link { url });
     }
 
     fn end_link(&mut self) {
-        if self.leaf.is_some() {
-            self.pending
-                .push_str(self.style_mode.attr_close(Attr::Underline));
-        }
+        self.pop_inline_attr(Attr::Underline);
         if let Some(InlineTarget::Link { url }) = self.inline_targets.pop()
             && !url.is_empty()
             && self.leaf.is_some()
@@ -451,13 +584,14 @@ impl<'a> Walker<'a> {
         // The alt-text events flow inside Start/End image as Text.
         // Mark the alt with `[image: ` … `]` so it's recognisable in a
         // terminal-only render.
-        self.pending.push_str(&self.theme.paint_muted("[image: "));
+        self.pending
+            .push_painted(&self.theme.paint_muted("[image: "));
         self.inline_targets.push(InlineTarget::Image { url });
     }
 
     fn end_image(&mut self) {
         if self.leaf.is_some() {
-            self.pending.push_str(&self.theme.paint_muted("]"));
+            self.pending.push_painted(&self.theme.paint_muted("]"));
         }
         if let Some(InlineTarget::Image { url }) = self.inline_targets.pop()
             && !url.is_empty()
@@ -469,7 +603,7 @@ impl<'a> Walker<'a> {
 
     fn append_target_suffix(&mut self, url: &str) {
         let suffix = format!(" ({url})");
-        self.pending.push_str(&self.theme.paint_muted(&suffix));
+        self.pending.push_painted(&self.theme.paint_muted(&suffix));
     }
 
     /// Flush an open leaf — emits its accumulated body so a new
@@ -494,28 +628,41 @@ impl<'a> Walker<'a> {
         if self.leaf.is_some() {
             return;
         }
-        if matches!(self.containers.last(), Some(Container::Item { .. })) {
+        if matches!(
+            self.containers.last(),
+            Some(Container::Item { .. } | Container::Footnote { .. })
+        ) {
             self.open_leaf(Leaf::Paragraph);
             self.leaf_implicit = true;
         }
     }
 
-    /// Replace the current item's bullet with a task-list glyph
-    /// (`☐ ` / `✓ `). pulldown emits the TaskListMarker event right
+    /// Add a checkbox to an ordered marker, or replace an unordered
+    /// bullet. pulldown emits the TaskListMarker event right
     /// after Start(Item) and before any inline content, so the marker
     /// hasn't been consumed yet.
     fn apply_task_marker(&mut self, checked: bool) {
+        let ordered = self
+            .containers
+            .iter()
+            .rev()
+            .find_map(|container| match container {
+                Container::List { ordered, .. } => Some(ordered.is_some()),
+                _ => None,
+            })
+            .unwrap_or(false);
         if let Some(Container::Item {
             marker,
             marker_consumed,
         }) = self.containers.last_mut()
             && !*marker_consumed
         {
-            *marker = if checked {
-                "✓ ".to_string()
+            let checkbox = if checked { "✓ " } else { "☐ " };
+            if ordered {
+                marker.push_str(checkbox);
             } else {
-                "☐ ".to_string()
-            };
+                *marker = checkbox.to_string();
+            }
         }
     }
 
@@ -542,10 +689,13 @@ impl<'a> Walker<'a> {
         let Some(t) = self.table.take() else {
             return;
         };
-        let prefix = self.continuation_prefix();
-        let available = self.width.saturating_sub(display_width(&prefix)).max(8);
+        let first = self.first_line_prefix();
+        let cont = self.continuation_prefix();
+        let prefix_width = display_width(&first).max(display_width(&cont));
+        let available = self.width.saturating_sub(prefix_width).max(8);
         let rows = table::render(&t.head, &t.body, &t.alignments, available, self.theme);
-        for row in rows {
+        for (index, row) in rows.into_iter().enumerate() {
+            let prefix = if index == 0 { &first } else { &cont };
             self.out.push(format!("{prefix}{row}"));
         }
     }
@@ -560,8 +710,6 @@ impl<'a> Walker<'a> {
     /// lines with the same tint — skip the per-row paint here so
     /// double-painting doesn't show seams.
     fn emit_code_block(&mut self, body: &str, lang: &str) {
-        let prefix = self.continuation_prefix();
-        let prefix_w = display_width(&prefix);
         let indent = "  ";
         let highlighted: Option<Vec<String>> = (!lang.is_empty()
             && self.style_mode != StyleMode::Plain)
@@ -577,7 +725,7 @@ impl<'a> Walker<'a> {
             })
             .flatten();
 
-        let rows: Vec<String> = match highlighted {
+        let mut rows: Vec<String> = match highlighted {
             Some(lines) => lines,
             None => body
                 .lines()
@@ -585,9 +733,15 @@ impl<'a> Walker<'a> {
                 .collect(),
         };
 
+        if rows.is_empty() {
+            rows.push(String::new());
+        }
+        let first = self.first_line_prefix();
+        let cont = self.continuation_prefix();
         let inside_bq = self.bq_depth > 0;
-        let avail = self.width.saturating_sub(prefix_w).max(1);
-        for row in rows {
+        for (index, row) in rows.into_iter().enumerate() {
+            let prefix = if index == 0 { &first } else { &cont };
+            let avail = self.width.saturating_sub(display_width(prefix)).max(1);
             let body = format!("{indent}{row}");
             let painted = if inside_bq {
                 body
@@ -599,8 +753,9 @@ impl<'a> Walker<'a> {
     }
 
     fn emit_rule(&mut self) {
+        self.emit_unused_footnote_label();
         self.maybe_blank_separator();
-        let prefix = self.continuation_prefix();
+        let prefix = self.first_line_prefix();
         let avail = self.width.saturating_sub(display_width(&prefix)).max(1);
         let rule = self.theme.paint_muted(&"─".repeat(avail));
         self.out.push(format!("{prefix}{rule}"));
@@ -647,20 +802,20 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn emit_lines(&mut self, body: &str) {
+    fn emit_lines(&mut self, body: &InlineText) {
         if body.is_empty() && self.containers.is_empty() {
             return;
         }
         let first_prefix = self.first_line_prefix();
         let cont_prefix = self.continuation_prefix();
-        let lines = wrap_with_prefix_split(&first_prefix, &cont_prefix, body, self.width);
+        let lines = wrap_with_prefixes(&first_prefix, &cont_prefix, body, self.width);
         for line in lines {
             self.out.push(line);
         }
     }
 
-    /// Prefix for the first emitted line of the next block — consumes
-    /// the deepest list item's marker, if any.
+    /// Prefix for the next block's first row. Consume pending item and
+    /// footnote markers; subsequent rows use continuation indentation.
     fn first_line_prefix(&mut self) -> String {
         let mut out = String::new();
         for c in &mut self.containers {
@@ -678,16 +833,24 @@ impl<'a> Walker<'a> {
                         *marker_consumed = true;
                     }
                 }
+                Container::Footnote {
+                    marker,
+                    marker_consumed,
+                } => {
+                    if *marker_consumed {
+                        out.push_str(FOOTNOTE_INDENT);
+                    } else {
+                        out.push_str(&self.theme.paint_accent(marker));
+                        *marker_consumed = true;
+                    }
+                }
             }
-        }
-        if let Some(extra) = self.pending_first_line.take() {
-            out.push_str(&extra);
         }
         out
     }
 
-    /// Prefix for wrapped continuation rows + blank separators. Each
-    /// list-item marker shows as whitespace of matching width.
+    /// Prefix for continuation rows and blank separators. Item padding
+    /// matches the complete marker; footnotes use a fixed indent.
     fn continuation_prefix(&self) -> String {
         let mut out = String::new();
         for c in &self.containers {
@@ -697,36 +860,13 @@ impl<'a> Walker<'a> {
                 Container::Item { marker, .. } => {
                     out.push_str(&" ".repeat(display_width(marker)));
                 }
+                Container::Footnote { .. } => out.push_str(FOOTNOTE_INDENT),
             }
         }
         out
     }
 }
 
-fn style_heading(text: &str, level: HeadingLevel, theme: &PeekTheme) -> String {
-    let _ = level;
-    theme.paint_heading(text)
-}
-
 fn blockquote_rail(theme: &PeekTheme) -> String {
     theme.paint_muted("▍ ")
-}
-
-/// Wrap a body with separate first-line + continuation prefixes. Built
-/// on the shared `wrap_with_prefix` — the first chunk gets the leading
-/// prefix, every later chunk gets the continuation form.
-fn wrap_with_prefix_split(first: &str, cont: &str, body: &str, width: usize) -> Vec<String> {
-    // Wrap once at the continuation width (the conservative budget),
-    // then swap the first row's prefix back to the leading form. This
-    // keeps the math simple at the cost of a slightly narrower first
-    // row when the two prefixes differ in width — fine in practice,
-    // since first/cont differ only by marker glyph width (≤ 4 cols).
-    let mut rows = wrap_with_prefix(cont, body, width);
-    if rows.is_empty() {
-        rows.push(first.to_string());
-        return rows;
-    }
-    let first_body = rows[0].strip_prefix(cont).unwrap_or(&rows[0]).to_string();
-    rows[0] = format!("{first}{first_body}");
-    rows
 }
