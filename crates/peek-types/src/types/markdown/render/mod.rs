@@ -55,10 +55,10 @@ pub fn render(
     Ok(w.finish())
 }
 
-/// Normalize Markdown line endings before frontmatter detection and parsing.
+/// Normalize Markdown line endings and NUL before frontmatter detection and parsing.
 /// Borrow the common LF-only input to avoid copying whole documents.
 fn normalize_input(text: &str) -> Cow<'_, str> {
-    if !text.contains('\r') {
+    if !text.contains(['\r', '\0']) {
         return Cow::Borrowed(text);
     }
     let mut normalized = String::with_capacity(text.len());
@@ -69,6 +69,8 @@ fn normalize_input(text: &str) -> Cow<'_, str> {
                 chars.next();
             }
             normalized.push('\n');
+        } else if c == '\0' {
+            normalized.push('\u{fffd}');
         } else {
             normalized.push(c);
         }
@@ -175,6 +177,36 @@ mod tests {
         }
         assert_eq!(normalize_input("a\r\nb\rc\n"), "a\nb\nc\n");
         assert!(matches!(normalize_input("plain\ntext"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn nul_is_replaced_before_parsing() {
+        // CommonMark 0.31.2 preprocessing; fixture section 26 uses readable input.
+        let cases = [
+            "before\0after\n",
+            "# before\0after\n",
+            "`before\0after`\n",
+            "```text\nbefore\0after\n```\n",
+            "[before\0after](https://example.com/a\0b)\n",
+            "![before\0after](a\0b.png)\n",
+            "---\ntitle: before\0after\n---\nbody\n",
+            "+++\ntitle = \"before\0after\"\n+++\nbody\n",
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            let render_case = |md: &str| {
+                render(md, 80, tm.peek_theme(), mode, &tm, PeekThemeName::default()).unwrap()
+            };
+            for input in cases {
+                let expected = input.replace('\0', "\u{fffd}");
+                let actual = render_case(input);
+                assert_eq!(actual, render_case(&expected), "{input:?}");
+                let text = actual.join("\n");
+                assert!(text.contains("before\u{fffd}after"), "{text:?}");
+                assert!(!text.contains(['\0', '\u{2400}']), "{text:?}");
+            }
+        }
+        assert_eq!(normalize_input("a\0\r\nb\0\rc"), "a\u{fffd}\nb\u{fffd}\nc");
     }
 
     #[test]
