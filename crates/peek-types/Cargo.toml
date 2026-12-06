@@ -9,6 +9,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+weavon = { workspace = true }
+weavon-pdf = { workspace = true }
 peek-io = { workspace = true }
 peek-detect = { workspace = true }
 peek-theme = { workspace = true }

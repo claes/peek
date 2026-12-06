@@ -26,6 +26,7 @@ const MAX_STACK_DEPTH: usize = 16;
 /// last entry. Cross-session state (theme, prompt overlay, screen
 /// buffer) lives directly on `ViewerState`.
 pub(crate) struct SessionFrame {
+    pub(super) identity: u64,
     pub source: InputSource,
     pub detected: Detected,
     pub file_info: FileInfo,
@@ -61,6 +62,13 @@ pub(crate) struct SessionFrame {
 }
 
 impl SessionFrame {
+    /// Generated views extract from their own bytes, not the original file.
+    pub(super) fn active_source(&self) -> (&InputSource, &Detected) {
+        self.modes[self.active]
+            .source_context()
+            .unwrap_or((&self.source, &self.detected))
+    }
+
     pub(super) fn new(
         source: InputSource,
         detected: Detected,
@@ -71,6 +79,10 @@ impl SessionFrame {
         let n = modes.len();
         let last_primary = if modes[0].is_aux() { None } else { Some(0) };
         Self {
+            identity: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             source,
             detected,
             file_info,
@@ -183,7 +195,7 @@ impl ViewerState {
             ..Default::default()
         };
         let f = self.frame();
-        match crate::extract::extract(&f.source, &f.detected, &key, &opts) {
+        match crate::extract::extract(f.active_source().0, f.active_source().1, &key, &opts) {
             Ok(extracted) => self.begin_extract_prompt(extracted),
             Err(e) => self.flash = Some(format!("extract failed: {e}")),
         }
@@ -267,7 +279,7 @@ impl ViewerState {
         };
         let extracted = {
             let f = self.frame();
-            match crate::extract::extract(&f.source, &f.detected, &key, &opts) {
+            match crate::extract::extract(f.active_source().0, f.active_source().1, &key, &opts) {
                 Ok(e) => e,
                 Err(e) => {
                     self.flash = Some(format!("descend failed: {e}"));
@@ -325,7 +337,7 @@ impl ViewerState {
             let f = self.frame();
             peek_detect::resolve_transparent(f.source.clone(), f.detected.clone())
         };
-        let modes = match (self.mode_builder)(&source, &detected) {
+        let modes = match (self.mode_builder)(&source, &detected, false) {
             Ok(m) => m,
             Err(e) => {
                 self.flash = Some(format!("load failed: {e}"));
@@ -379,7 +391,7 @@ impl ViewerState {
             peek_detect::resolve_transparent(source, detected)
         };
         let modes = match super::compose_or_defer(deferred, &source, || {
-            (self.mode_builder)(&source, &detected)
+            (self.mode_builder)(&source, &detected, false)
         }) {
             Ok(m) => m,
             Err(e) => {

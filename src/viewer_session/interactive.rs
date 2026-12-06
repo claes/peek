@@ -81,14 +81,20 @@ fn event_loop(
     redraw(&mut state)?;
 
     loop {
+        if state.poll_transform() {
+            redraw(&mut state)?;
+        }
         // Timer-driven modes (Animation) wake the loop with a deadline;
         // everything else uses a long block.
-        let timeout = state
-            .active_next_tick()
+        let tick_timeout = state.active_next_tick();
+        let timeout = tick_timeout
+            .into_iter()
+            .chain(state.transform_timeout())
+            .min()
             .unwrap_or(Duration::from_secs(86_400));
         if !event::poll(timeout)? {
             // Timeout: tick the active mode (e.g. advance animation frame).
-            if state.tick_active() {
+            if tick_timeout.is_some_and(|delay| delay <= timeout) && state.tick_active() {
                 state.invalidate_active();
                 redraw(&mut state)?;
             }
@@ -207,6 +213,7 @@ fn render_status_line(state: &mut ViewerState) -> String {
     let breadcrumb = state.breadcrumb().join(" > ");
     let has_warnings = !state.frame().file_info.warnings.is_empty();
     let deferred_hint = state.deferred_hint();
+    let transform_hint = state.transform_hint();
     // Surface human-size mode only where a size column exists (listings)
     // and only when it's on — default byte display stays unannounced.
     let show_human_sizes = state.active_mode_id() == ModeId::Listing && state.human_sizes();
@@ -232,6 +239,9 @@ fn render_status_line(state: &mut ViewerState) -> String {
     // Deferred-decompress prompt: surface the load hint where flash sits,
     // so a freshly-opened big `.xz` shows "Enter to decompress" up front.
     if let Some(msg) = deferred_hint.as_deref() {
+        segs.push((msg, theme.warning));
+    }
+    if let Some(msg) = transform_hint.as_deref() {
         segs.push((msg, theme.warning));
     }
     if show_human_sizes {

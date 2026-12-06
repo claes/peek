@@ -142,6 +142,8 @@ pub enum Action {
     Prev,
     /// Open the text-search prompt (searchable views).
     OpenSearch,
+    /// Explicit conversion into a temporary view of the current document.
+    Transform,
     /// Toggle the sticky parent-directory breadcrumb at the top of a
     /// scrolled listing TOC view.
     ToggleStickyParents,
@@ -234,6 +236,7 @@ impl Action {
             Action::Next                => binds![B::plain(Char('n'))],
             Action::Prev                => binds![B::plain(Char('p')), B::plain(Char('N'))],
             Action::OpenSearch          => binds![B::plain(Char('/'))],
+            Action::Transform           => binds![B::plain(Char('P'))],
             Action::ToggleStickyParents => binds![B::plain(Char('s'))],
             Action::Extract             => binds![B::plain(Char('e'))],
             Action::Descend             => binds![B::plain(Enter)],
@@ -305,6 +308,7 @@ impl Action {
             | Action::SwitchToHex
             | Action::SwitchToAbout
             | Action::OpenSearch
+            | Action::Transform
             | Action::Extract
             | Action::Descend
             | Action::ParentDir
@@ -391,6 +395,7 @@ pub const GLOBAL_ACTIONS: &[HelpEntry] = &[
     ),
     (&[Action::Extract], "Extract selected entry / current frame"),
     (&[Action::Descend], "Descend into selected entry / frame"),
+    (&[Action::Transform], "Transform document"),
 ];
 
 /// Find the first action this viewer allows whose bindings match `key`.

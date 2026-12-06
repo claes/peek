@@ -22,11 +22,11 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "1.0.4"
 edition = "2024"
-# Honest floor: dep-driven. avif-decode 3 requires 1.98; our own code
+# Honest floor: dep-driven. Weavon requires 1.99; our own code
 # needs only 1.88 (`as_chunks`, stdlib items in lines.rs, csv/parse.rs, font,
 # glyph_atlas const ctx). Floor follows the deps. Not CI-verified — re-check
 # with `cargo metadata` after dep bumps.
-rust-version = "1.98"
+rust-version = "1.99"
 authors = ["Tuukka Haapasalo <tuukka.haapasalo@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/thaapasa/peek"
@@ -37,6 +37,8 @@ homepage = "https://github.com/thaapasa/peek"
 # `{ workspace = true }`; features are additive, so a crate that needs an
 # extra feature adds `features = [...]` alongside the inherit.
 [workspace.dependencies]
+weavon = { version = "0.2.0", default-features = false, features = ["format-markdown", "format-html", "format-latex", "format-office", "format-epub", "format-xml", "format-academic", "format-wiki", "format-markup", "citeproc"] }
+weavon-pdf = "0.2.0"
 # Input layer (InputSource, streaming byte/line sources, single-stream codecs)
 # and file-type detection, split into their own crates so detection can be
 # reviewed/hardened in isolation and can't depend on the reader/viewer layer.

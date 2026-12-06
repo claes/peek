@@ -4,7 +4,7 @@
 //! key handling that routes raw input to the open prompt.
 
 use anyhow::Result;
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use peek_foundation::extract::Extracted;
 use peek_foundation::viewer::search::{SearchQuery, SearchTarget};
 use peek_foundation::viewer::ui::prompt::{Prompt, PromptOutcome};
@@ -22,7 +22,14 @@ pub(super) enum PromptKind {
     /// Confirm a large extract before spooling it. On confirm the session
     /// unlocks and the extract runs — pushing a frame (`save = false`,
     /// from descend) or opening the save prompt (`save = true`, from `x`).
-    ConfirmExtract { key: String, save: bool },
+    ConfirmExtract {
+        key: String,
+        save: bool,
+    },
+    TransformSource,
+    TransformTarget {
+        from: String,
+    },
 }
 
 /// Condense a regex compile error into a one-line status message. The
@@ -89,6 +96,16 @@ impl ViewerState {
     }
 
     pub(crate) fn handle_prompt_key(&mut self, key: KeyEvent) -> Result<bool> {
+        if key.code == KeyCode::Char('r') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            let from = match self.prompt.as_ref().map(|(_, kind)| kind) {
+                Some(PromptKind::TransformTarget { from }) => Some(from.clone()),
+                _ => None,
+            };
+            if let Some(from) = from {
+                self.choose_transform_source(Some(&from));
+                return Ok(true);
+            }
+        }
         let Some((prompt, _)) = self.prompt.as_mut() else {
             return Ok(false);
         };
@@ -104,12 +121,17 @@ impl ViewerState {
                     // Remember the toggle even on a cancelled search, so a
                     // mistoggle-then-Esc still sticks for the next `/`.
                     PromptKind::Search => self.search_regex = prompt.is_regex(),
+                    PromptKind::TransformSource | PromptKind::TransformTarget { .. } => {}
                 }
                 Ok(true)
             }
             PromptOutcome::Confirmed(value) => {
                 let (prompt, kind) = self.prompt.take().expect("prompt present");
                 match kind {
+                    PromptKind::TransformSource => self.confirm_transform_source(&value),
+                    PromptKind::TransformTarget { from } => {
+                        self.confirm_transform_target(from, &value)
+                    }
                     PromptKind::Extract(extracted) => {
                         let dest = if value.is_empty() {
                             crate::extract::write::Output::resolve(None, &extracted.suggested_name)

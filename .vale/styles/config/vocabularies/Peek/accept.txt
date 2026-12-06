@@ -114,3 +114,9 @@ tmux
 SGR
 roff
 overstrikes?
+
+Weavon
+Weavon’s
+Weavon's
+Typst
+Djot

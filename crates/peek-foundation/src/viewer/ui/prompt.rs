@@ -20,6 +20,8 @@ pub struct Prompt {
     /// the bool is the current regex state, flipped by Ctrl-R. `None` for
     /// every other prompt (no toggle, no mode hint).
     regex: Option<bool>,
+    choices: Vec<String>,
+    choice: Option<usize>,
 }
 
 pub enum PromptOutcome {
@@ -41,6 +43,8 @@ impl Prompt {
             cursor,
             confirm: false,
             regex: None,
+            choices: Vec::new(),
+            choice: None,
         }
     }
 
@@ -53,6 +57,8 @@ impl Prompt {
             cursor: 0,
             confirm: true,
             regex: None,
+            choices: Vec::new(),
+            choice: None,
         }
     }
 
@@ -66,7 +72,17 @@ impl Prompt {
             cursor: 0,
             confirm: false,
             regex: Some(regex),
+            choices: Vec::new(),
+            choice: None,
         }
+    }
+
+    /// A format chooser. Typing a name or arrows select; Enter confirms.
+    pub fn choices(title: impl Into<String>, choices: Vec<String>, initial: Option<&str>) -> Self {
+        let mut prompt = Self::new(title, initial.unwrap_or_default());
+        prompt.choice = initial.and_then(|name| choices.iter().position(|v| v == name));
+        prompt.choices = choices;
+        prompt
     }
 
     /// Regex-toggle state — `true` only for a search prompt currently in
@@ -82,6 +98,39 @@ impl Prompt {
 
     pub fn handle_key(&mut self, key: KeyEvent) -> PromptOutcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if !self.choices.is_empty() {
+            let direction = match key.code {
+                KeyCode::Down | KeyCode::Tab => Some(1),
+                KeyCode::Up | KeyCode::BackTab => Some(-1),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                let n = self.choices.len();
+                let index = match self.choice {
+                    None => {
+                        if direction > 0 {
+                            0
+                        } else {
+                            n - 1
+                        }
+                    }
+                    Some(i) => (i as isize + direction).rem_euclid(n as isize) as usize,
+                };
+                self.choice = Some(index);
+                self.input = self.choices[index].clone();
+                self.cursor = self.input.len();
+                return PromptOutcome::Continue;
+            }
+            if key.code == KeyCode::Enter && self.input.trim().is_empty() {
+                return PromptOutcome::Continue;
+            }
+            if matches!(
+                key.code,
+                KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete
+            ) {
+                self.choice = None;
+            }
+        }
         if self.confirm {
             return match key.code {
                 KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
@@ -206,6 +255,7 @@ impl Prompt {
         let (mode, hint_text) = match self.regex {
             Some(true) => (" (regex)", "  ^R:literal  Esc:cancel  Enter:search"),
             Some(false) => (" (literal)", "  ^R:regex  Esc:cancel  Enter:search"),
+            None if !self.choices.is_empty() => ("", "  ↑↓/Tab:choose  Enter:confirm  Esc:cancel"),
             None => ("", "  Esc:cancel  Enter:save"),
         };
         let title = format!("{title}{mode}: ");
@@ -216,7 +266,21 @@ impl Prompt {
         let painted_right =
             theme.paint(sanitize_terminal_controls(right).as_ref(), theme.foreground);
         let hint = theme.paint(hint_text, theme.muted);
-        format!("{painted_title}{painted_left}{painted_caret}{painted_right}{hint}")
+        let choices = if self.choices.is_empty() {
+            String::new()
+        } else {
+            let start = self.choice.unwrap_or(0).saturating_sub(1);
+            let visible = self
+                .choices
+                .iter()
+                .skip(start)
+                .take(4)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" / ");
+            format!(" [{}]", sanitize_terminal_controls(&visible))
+        };
+        format!("{painted_title}{painted_left}{painted_caret}{painted_right}{choices}{hint}")
     }
 }
 
@@ -265,6 +329,22 @@ mod tests {
             kind: KeyEventKind::Press,
             state: KeyEventState::NONE,
         }
+    }
+
+    #[test]
+    fn chooser_requires_selection_and_supports_arrow_navigation() {
+        let mut prompt =
+            Prompt::choices("Transform to", vec!["Markdown".into(), "PDF".into()], None);
+        assert!(matches!(
+            prompt.handle_key(key(KeyCode::Enter)),
+            PromptOutcome::Continue
+        ));
+        prompt.handle_key(key(KeyCode::Down));
+        assert_eq!(prompt.input(), "Markdown");
+        prompt.handle_key(key(KeyCode::Down));
+        assert!(
+            matches!(prompt.handle_key(key(KeyCode::Enter)), PromptOutcome::Confirmed(value) if value == "PDF")
+        );
     }
 
     #[test]

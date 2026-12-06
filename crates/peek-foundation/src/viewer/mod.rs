@@ -182,6 +182,13 @@ pub fn append_universal_modes(
     push_unique_mode(modes, Box::new(InfoMode::new()));
     push_unique_mode(modes, Box::new(AboutMode::new()));
 
+    modes.push(Box::new(HelpMode::new(Vec::new())));
+    refresh_help(modes);
+    Ok(())
+}
+
+/// Rebuild contextual help after installing or replacing a dynamic view.
+pub fn refresh_help(modes: &mut [Box<dyn Mode>]) {
     // Help screen: a "Global" section, then one section per mode that has
     // extras (its label as the heading). A mode's entry is dropped from
     // its section when it's already a global, so the global keys aren't
@@ -203,6 +210,10 @@ pub fn append_universal_modes(
             });
         }
     }
-    modes.push(Box::new(HelpMode::new(help_sections)));
-    Ok(())
+    if let Some(index) = modes
+        .iter()
+        .position(|mode| mode.id() == modes::ModeId::Help)
+    {
+        modes[index] = Box::new(HelpMode::new(help_sections));
+    }
 }

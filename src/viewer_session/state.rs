@@ -24,8 +24,10 @@ use super::prompt::PromptKind;
 
 /// Builds the mode stack for a freshly-pushed session. Captured at
 /// `ViewerState` construction so `descend` doesn't have to know about
-/// `Registry` / `Args`.
-pub(crate) type ModeBuilder = Box<dyn Fn(&InputSource, &Detected) -> Result<Vec<Box<dyn Mode>>>>;
+/// `Registry` / `Args`. The final argument requests a generated-document display
+/// without source-first startup flags.
+pub(crate) type ModeBuilder =
+    Box<dyn Fn(&InputSource, &Detected, bool) -> Result<Vec<Box<dyn Mode>>>>;
 
 pub(crate) struct ViewerState {
     /// Recursive-peek stack. Always non-empty while the viewer runs;
@@ -71,6 +73,7 @@ pub(crate) struct ViewerState {
     /// (e.g. descending into another big compressed entry) proceed without
     /// re-asking.
     pub(super) access: super::Access,
+    pub(super) transform_job: Option<super::transform::TransformJob>,
 }
 
 impl ViewerState {
@@ -108,6 +111,7 @@ impl ViewerState {
             search_regex: false,
             no_tempfile,
             access,
+            transform_job: None,
         })
     }
 
@@ -239,8 +243,15 @@ impl ViewerState {
 
     pub(crate) fn apply(&mut self, action: Action) -> Result<Outcome> {
         Ok(match action {
+            Action::Transform => {
+                self.begin_transform();
+                Outcome::Redraw
+            }
             Action::Quit => Outcome::Quit,
             Action::Back => {
+                if self.cancel_transform() {
+                    return Ok(Outcome::Redraw);
+                }
                 if self.frames.len() > 1 {
                     self.pop_frame();
                     Outcome::Redraw
@@ -380,7 +391,7 @@ impl ViewerState {
     /// Switch the active mode index. Updates `last_primary` on
     /// non-aux landings, captures the outgoing mode's position (when
     /// it tracks) and restores it on the incoming mode.
-    fn set_active(&mut self, new_idx: usize) {
+    pub(super) fn set_active(&mut self, new_idx: usize) {
         let f = self.frame_mut();
         if new_idx == f.active {
             return;

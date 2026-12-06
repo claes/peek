@@ -202,6 +202,25 @@ impl Registry {
         Ok(modes)
     }
 
+    /// Compose an explicitly requested conversion without source-first startup flags.
+    pub fn compose_transformed(
+        &self,
+        source: &InputSource,
+        detected: &Detected,
+    ) -> Result<Vec<Box<dyn Mode>>> {
+        let mut opts = self.opts.clone();
+        opts.raw = false;
+        opts.plain = false;
+        opts.sgr = false;
+        Self {
+            theme_manager: Rc::clone(&self.theme_manager),
+            theme_name: self.theme_name,
+            peek_theme: self.peek_theme.clone(),
+            opts,
+        }
+        .compose_modes(source, detected)
+    }
+
     fn compose_ctx(&self) -> ComposeCtx {
         ComposeCtx {
             theme_manager: Rc::clone(&self.theme_manager),

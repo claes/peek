@@ -238,8 +238,13 @@ fn run_view(source: &InputSource, detected: &peek_detect::Detected, args: &Args)
 
         let viewers = std::rc::Rc::new(viewers);
         let viewers_for_builder = viewers.clone();
-        let mode_builder: viewer_session::ModeBuilder =
-            Box::new(move |s, d| viewers_for_builder.compose_modes(s, d));
+        let mode_builder: viewer_session::ModeBuilder = Box::new(move |s, d, transformed| {
+            if transformed {
+                viewers_for_builder.compose_transformed(s, d)
+            } else {
+                viewers_for_builder.compose_modes(s, d)
+            }
+        });
         let theme_name = viewers.theme_name();
         let source_name = source.name().to_string();
         viewer_session::interactive::run(

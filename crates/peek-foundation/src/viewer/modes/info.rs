@@ -9,6 +9,7 @@ pub struct InfoMode {
     /// keystroke slices instead of re-theming every field. Same shape
     /// as `RenderedTextMode`'s cache.
     cache: Option<InfoCache>,
+    notes: Vec<String>,
 }
 
 /// Everything that changes the rendered output. `warnings_len` covers
@@ -32,6 +33,11 @@ impl InfoMode {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Session-local provenance displayed separately from file warnings.
+    pub fn with_notes(notes: Vec<String>) -> Self {
+        Self { cache: None, notes }
+    }
 }
 
 impl Mode for InfoMode {
@@ -51,7 +57,16 @@ impl Mode for InfoMode {
             warnings_len: ctx.file_info.warnings.len(),
         };
         if self.cache.as_ref().is_none_or(|c| c.key != key) {
-            let rendered = crate::info::render(ctx.file_info, ctx.peek_theme, ctx.render_opts);
+            let mut rendered = crate::info::render(ctx.file_info, ctx.peek_theme, ctx.render_opts);
+            if !self.notes.is_empty() {
+                rendered.push(String::new());
+                for note in &self.notes {
+                    rendered.push(
+                        ctx.peek_theme
+                            .paint_muted(&peek_io::sanitize_terminal_controls(note)),
+                    );
+                }
+            }
             let lines = wrap_info_lines(&rendered, ctx.term_cols);
             self.cache = Some(InfoCache { key, lines });
         }

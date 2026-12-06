@@ -1624,6 +1624,18 @@ view for a binary file, there is no primary mode, so `x` does nothing there.
 
 ## Viewer features
 
+### Interactive document transformation ◐
+
+`P` opens an explicit Weavon source/destination chooser. Markdown, HTML, text, and PDF results join
+the current document's Tab cycle as Transformed and use the native destination viewer. The original
+file stays unchanged. Each new successful conversion replaces the previous result. Failures and
+cancellation preserve it. There is no automatic conversion or conversion command-line option.
+
+The embedded converter runs on a cancellable worker with a cooperative 30-second deadline and 32 MiB
+input/output limits. External resources, includes, filters, and project configuration are turned
+off. PDF generation needs no external engine. Viewing it still requires Pdfium. See the
+[manual](../manual/src/viewer/transformation.md) for source formats and limitations.
+
 ### Color modes ✅
 
 To pick a color mode, use `--color` (`-C`) or the `PEEK_COLOR` environment variable. The default is
