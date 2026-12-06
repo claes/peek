@@ -8,6 +8,9 @@
 //! Inline styles ride along as SGR open/close pairs inside the
 //! accumulated text; `wrap` re-applies the active style after each cut
 //! so styled spans survive a line break.
+//!
+//! Normalize Markdown input before parsing. Sanitize decoded event content
+//! before styling; finished output retains the renderer's own SGR sequences.
 
 mod table;
 mod walker;
@@ -28,8 +31,8 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 /// width changes here. `theme_manager` + `theme_name` feed fenced
 /// code blocks through syntect using the active syntax theme.
 ///
-/// Also the shared entry for the notebook renderer (`render_markdown`),
-/// so the control-char strip here covers both markdown and notebook text.
+/// The notebook renderer also uses this entry point. Both paths sanitize
+/// decoded content before adding styles, rather than sanitizing styled output.
 pub fn render(
     text: &str,
     width: usize,
@@ -39,15 +42,12 @@ pub fn render(
     theme_name: PeekThemeName,
 ) -> Result<Vec<String>> {
     let text = normalize_input(text);
-    // The walker paints text spans straight from the source, so strip
-    // terminal-control sequences here — before parsing — or a hostile `.md`
-    // / `.ipynb` could drive the terminal from its rendered view.
-    let text = sanitize_terminal_controls(&text);
     let (frontmatter, body) = split_frontmatter(&text);
     let parser = Parser::new_ext(body, gfm_options());
     let mut w = walker::Walker::new(width.max(20), theme, style_mode, theme_manager, theme_name);
     if let Some(fm) = frontmatter {
-        w.emit_frontmatter(fm);
+        // Frontmatter bypasses the parser, so sanitize it before the walker dims it.
+        w.emit_frontmatter(&sanitize_terminal_controls(fm));
     }
     for ev in parser {
         w.event(sanitize_event(ev));
@@ -147,7 +147,7 @@ fn gfm_options() -> Options {
 mod tests {
     use std::rc::Rc;
 
-    use peek_theme::{PeekThemeName, ThemeManager, strip_ansi};
+    use peek_theme::{ActiveStyle, Attr, PeekThemeName, Sgr, ThemeManager, scan, strip_ansi};
 
     use super::*;
 
@@ -190,15 +190,17 @@ mod tests {
             "\u{feff}---\ntitle: example\n---\nbody\n",
             "---\nunclosed frontmatter\n",
         ];
-        for lf in cases {
-            for ending in ["\r\n", "\r"] {
-                let alternate = lf.replace('\n', ending);
-                assert_eq!(render_plain(&alternate), render_plain(lf), "{alternate:?}");
-                assert_eq!(
-                    render_styled(&alternate),
-                    render_styled(lf),
-                    "{alternate:?}"
-                );
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            let render_case = |md: &str| {
+                render(md, 80, tm.peek_theme(), mode, &tm, PeekThemeName::default()).unwrap()
+            };
+            for lf in cases {
+                let expected = render_case(lf);
+                for ending in ["\r\n", "\r"] {
+                    let alternate = lf.replace('\n', ending);
+                    assert_eq!(render_case(&alternate), expected, "{alternate:?}");
+                }
             }
         }
         assert_eq!(normalize_input("a\r\nb\rc\n"), "a\nb\nc\n");
@@ -313,6 +315,151 @@ mod tests {
                     assert!(text.starts_with('<'));
                 }
                 other => panic!("expected an HTML event, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn raw_controls_in_parser_events_are_sanitized() {
+        let payload = "left\x1b]0;title\x07\u{202e}end";
+        let cases = [
+            format!("{payload}\n"),
+            format!("`{payload}`\n"),
+            format!("```text\n{payload}\n```\n"),
+            "body[^left\u{202e}end]\n\n[^left\u{202e}end]: definition\n".to_string(),
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for input in &cases {
+                let out = render(
+                    input,
+                    80,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap()
+                .join("\n");
+                let text = strip_ansi(&out);
+                assert!(
+                    !text
+                        .chars()
+                        .any(|c| peek_io::sanitize::control_replacement(c).is_some()),
+                    "{out:?}"
+                );
+                assert!(!out.contains("\x1b]"), "{out:?}");
+                assert!(
+                    text.contains("left␛]0;title␇�end") || text.contains("[^left�end]"),
+                    "{out:?}"
+                );
+                if mode == StyleMode::Plain {
+                    assert!(!out.contains('\x1b'), "{out:?}");
+                }
+            }
+        }
+    }
+
+    fn style_at(out: &str, word: &str) -> ActiveStyle {
+        let mut active = ActiveStyle::default();
+        for token in scan(out) {
+            match token {
+                Sgr::Esc(escape) => active.observe(escape),
+                Sgr::Text(text) if text.contains(word) => return active,
+                _ => {}
+            }
+        }
+        panic!("expected {word:?} in {out:?}");
+    }
+
+    #[test]
+    fn frontmatter_controls_are_sanitized_before_dimming() {
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for fence in ["---", "+++"] {
+                let input = format!(
+                    "{fence}\ntitle: left\x1b[0m\u{202e}end\nentity: &#27;\n{fence}\nbody\n"
+                );
+                let out = render(
+                    &input,
+                    80,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap()
+                .join("\n");
+                let text = strip_ansi(&out);
+                assert!(text.contains("title: left␛[0m�end"), "{out:?}");
+                assert!(
+                    text.contains("entity: &#27;"),
+                    "frontmatter is verbatim: {out:?}"
+                );
+                assert!(!text.contains(['\x1b', '\u{202e}']), "{out:?}");
+                if mode == StyleMode::TrueColor {
+                    let mut style = String::new();
+                    style_at(&out, "end").write(&mut style);
+                    assert!(style.contains(mode.attr_open(Attr::Dim)), "{out:?}");
+                } else {
+                    assert!(!out.contains('\x1b'), "{out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generated_styles_survive_input_sanitization() {
+        // Fixture sections 5, 14, 16, 20, and 28, at narrow and wide widths.
+        for mode in [
+            StyleMode::TrueColor,
+            StyleMode::Ansi256,
+            StyleMode::Ansi16,
+            StyleMode::Grayscale,
+        ] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for width in [20, 80] {
+                let render_case = |md: &str| {
+                    render(
+                        md,
+                        width,
+                        tm.peek_theme(),
+                        mode,
+                        &tm,
+                        PeekThemeName::default(),
+                    )
+                    .unwrap()
+                    .join("\n")
+                };
+                for (input, attr) in [
+                    ("**bold &#27;&#91;0m stays**\n", Attr::Bold),
+                    ("*italic &#27;&#91;0m stays*\n", Attr::Italic),
+                    ("[linked &#27;&#91;0m stays](url)\n", Attr::Underline),
+                    (
+                        "| text |\n| --- |\n| **bold &#27;&#91;0m stays** |\n",
+                        Attr::Bold,
+                    ),
+                ] {
+                    let out = render_case(input);
+                    let mut style = String::new();
+                    style_at(&out, "stays").write(&mut style);
+                    assert!(
+                        style.contains(mode.attr_open(attr)),
+                        "{mode:?}, width {width}: {out:?}"
+                    );
+                    assert!(strip_ansi(&out).contains("␛[0m"), "{out:?}");
+                }
+                for (input, word) in [
+                    ("# Heading\n", "Heading"),
+                    ("`code`\n", "code"),
+                    ("```rust\nfn main() {}\n```\n", "fn"),
+                ] {
+                    let out = render_case(input);
+                    assert!(!style_at(&out, word).fg().is_empty(), "{mode:?}: {out:?}");
+                    if word == "code" {
+                        assert!(!style_at(&out, word).bg().is_empty(), "{out:?}");
+                    }
+                }
             }
         }
     }

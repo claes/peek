@@ -26,6 +26,9 @@ Markdown: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn`.
 
 `--plain` removes the rendered view.
 
+The rendered view normalizes line endings and replaces null characters with `�`. It sanitizes
+terminal controls in document text and decoded entities before adding its own ANSI styles.
+
 <!-- peek-skip -->
 
 ![Markdown rendered with styled headings, a callout, and a table of contents](../img/markdown-render.svg)
