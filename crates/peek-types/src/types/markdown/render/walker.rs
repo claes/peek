@@ -611,22 +611,32 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Replace the current item's bullet with a task-list glyph
-    /// (`☐ ` / `✓ `). pulldown emits the TaskListMarker event right
+    /// Add a checkbox to an ordered marker, or replace an unordered
+    /// bullet. pulldown emits the TaskListMarker event right
     /// after Start(Item) and before any inline content, so the marker
     /// hasn't been consumed yet.
     fn apply_task_marker(&mut self, checked: bool) {
+        let ordered = self
+            .containers
+            .iter()
+            .rev()
+            .find_map(|container| match container {
+                Container::List { ordered, .. } => Some(ordered.is_some()),
+                _ => None,
+            })
+            .unwrap_or(false);
         if let Some(Container::Item {
             marker,
             marker_consumed,
         }) = self.containers.last_mut()
             && !*marker_consumed
         {
-            *marker = if checked {
-                "✓ ".to_string()
+            let checkbox = if checked { "✓ " } else { "☐ " };
+            if ordered {
+                marker.push_str(checkbox);
             } else {
-                "☐ ".to_string()
-            };
+                *marker = checkbox.to_string();
+            }
         }
     }
 

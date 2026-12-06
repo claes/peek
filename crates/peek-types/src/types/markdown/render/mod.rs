@@ -342,6 +342,58 @@ mod tests {
     }
 
     #[test]
+    fn ordered_tasks_keep_numbers_and_checkboxes() {
+        // Fixture section 18, including empty tasks.
+        assert_eq!(
+            render_plain("3. [x] done\n4. [ ] next\n5. plain\n"),
+            ["3. ✓ done", "4. ☐ next", "5. plain"]
+        );
+        let rows = render_plain("3. [ ] \n4. [x] \n");
+        let text: Vec<_> = rows.iter().map(|row| row.trim_end()).collect();
+        assert_eq!(text, ["3. ☐", "4. ✓"]);
+    }
+
+    #[test]
+    fn nested_and_wrapped_tasks_align_after_the_complete_marker() {
+        let input = "9. [x] alpha beta gamma delta epsilon\n\n   3. [ ] nested child\n10. [ ] zeta eta theta iota kappa lambda\n";
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            let rows = render(
+                input,
+                20,
+                tm.peek_theme(),
+                mode,
+                &tm,
+                PeekThemeName::default(),
+            )
+            .unwrap();
+            let text: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+            let joined = text.join("\n");
+            for marker in ["9. ✓", "3. ☐", "10. ☐"] {
+                assert_eq!(joined.matches(marker).count(), 1, "{joined:?}");
+            }
+            assert!(
+                text.iter().any(|row| row.starts_with("     3. ☐ nested")),
+                "{text:?}"
+            );
+            let second = text
+                .iter()
+                .position(|row| row.starts_with("10. ☐"))
+                .unwrap();
+            assert!(
+                text.iter()
+                    .skip(second + 1)
+                    .all(|row| row.starts_with("      ")),
+                "{text:?}"
+            );
+            assert!(
+                rows.iter().all(|row| peek_theme::display_width(row) <= 20),
+                "{rows:?}"
+            );
+        }
+    }
+
+    #[test]
     fn hard_breaks_start_new_rows_and_soft_breaks_reflow() {
         // Fixture sections 6 and 15; CommonMark 0.31.2 hard/soft line breaks.
         for separator in ["  \n", "\\\n"] {
