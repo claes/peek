@@ -304,7 +304,12 @@ impl<'a> Walker<'a> {
             Event::Text(text) => {
                 self.ensure_leaf_for_inline();
                 if self.leaf.is_some() {
-                    self.pending.push_str(&text);
+                    if matches!(self.leaf, Some(Leaf::CodeBlock { .. })) || !text.contains('\n') {
+                        self.pending.push_str(&text);
+                    } else {
+                        // Decoded entity newlines are prose whitespace, not hard breaks.
+                        self.pending.push_str(&text.replace('\n', " "));
+                    }
                 }
             }
             Event::Code(code) => {
@@ -315,9 +320,10 @@ impl<'a> Walker<'a> {
                     self.pending.push_str(&self.theme.paint_code_inline(&code));
                 }
             }
-            Event::SoftBreak | Event::HardBreak if self.leaf.is_some() => {
+            Event::SoftBreak if self.leaf.is_some() => {
                 self.pending.push(' ');
             }
+            Event::HardBreak if self.leaf.is_some() => self.pending.push('\n'),
             _ => {}
         }
     }

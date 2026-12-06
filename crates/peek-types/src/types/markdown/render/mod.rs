@@ -178,6 +178,56 @@ mod tests {
     }
 
     #[test]
+    fn hard_breaks_start_new_rows_and_soft_breaks_reflow() {
+        // Fixture sections 6 and 15; CommonMark 0.31.2 hard/soft line breaks.
+        for separator in ["  \n", "\\\n"] {
+            for (input, expected) in [
+                (format!("first{separator}second\n"), vec!["first", "second"]),
+                (
+                    format!("*first{separator}second*\n"),
+                    vec!["first", "second"],
+                ),
+                (
+                    format!("[first{separator}second](url)\n"),
+                    vec!["first", "second (url)"],
+                ),
+                (
+                    format!("- first{separator}  second\n"),
+                    vec!["• first", "  second"],
+                ),
+                (
+                    format!("> first{separator}> second\n"),
+                    vec!["▍ first", "▍ second"],
+                ),
+            ] {
+                assert_eq!(render_plain(&input), expected, "{input:?}");
+            }
+        }
+        assert_eq!(render_plain("first\nsecond\n"), vec!["first second"]);
+        assert_eq!(render_plain("first&#10;second\n"), vec!["first second"]);
+    }
+
+    #[test]
+    fn hard_breaks_preserve_inline_styles_on_both_rows() {
+        for separator in ["  \n", "\\\n"] {
+            for (input, attr) in [
+                (format!("*first{separator}second*\n"), Attr::Italic),
+                (format!("**first{separator}second**\n"), Attr::Bold),
+                (format!("[first{separator}second](url)\n"), Attr::Underline),
+            ] {
+                let out = render_styled(&input);
+                let rows: Vec<_> = out.lines().collect();
+                assert_eq!(rows.len(), 2, "{out:?}");
+                for (row, word) in rows.iter().zip(["first", "second"]) {
+                    let mut style = String::new();
+                    style_at(row, word).write(&mut style);
+                    assert!(style.contains(attr.open()), "{out:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn line_endings_render_equivalently() {
         // Fixture sections 6, 7, 15, and 21, plus both frontmatter formats.
         let cases = [
