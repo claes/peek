@@ -19,7 +19,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use peek_io::sanitize_terminal_controls;
 use peek_theme::{PeekTheme, PeekThemeName, StyleMode, ThemeManager};
-use pulldown_cmark::{Options, Parser};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 /// Render `text` as styled markdown wrapped to `width` columns.
 ///
@@ -50,7 +50,7 @@ pub fn render(
         w.emit_frontmatter(fm);
     }
     for ev in parser {
-        w.event(ev);
+        w.event(sanitize_event(ev));
     }
     Ok(w.finish())
 }
@@ -76,6 +76,32 @@ fn normalize_input(text: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(normalized)
+}
+
+/// Sanitize event content after entity decoding and before the walker adds SGR.
+/// Keep clean parser strings borrowed or owned as supplied by the parser.
+fn sanitize_event(mut event: Event<'_>) -> Event<'_> {
+    let text = match &mut event {
+        Event::Text(text)
+        | Event::Code(text)
+        | Event::Html(text)
+        | Event::InlineHtml(text)
+        | Event::InlineMath(text)
+        | Event::DisplayMath(text)
+        | Event::FootnoteReference(text)
+        | Event::Start(Tag::FootnoteDefinition(text))
+        | Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(text)))
+        | Event::Start(Tag::Link { dest_url: text, .. })
+        | Event::Start(Tag::Image { dest_url: text, .. }) => Some(text),
+        // Other metadata (titles, identifiers, and heading attributes) is not displayed.
+        _ => None,
+    };
+    if let Some(text) = text
+        && let Cow::Owned(clean) = sanitize_terminal_controls(text)
+    {
+        *text = clean.into();
+    }
+    event
 }
 
 /// Recognise a YAML (`---`) or TOML (`+++`) frontmatter block at the
@@ -207,6 +233,88 @@ mod tests {
             }
         }
         assert_eq!(normalize_input("a\0\r\nb\0\rc"), "a\u{fffd}\nb\u{fffd}\nc");
+    }
+
+    #[test]
+    fn entity_decoded_controls_are_sanitized_before_rendering() {
+        // Fixture sections 14, 16, 17, and 26, with table and reference-link paths.
+        let payload = "left&#27;&#91;31mright&#x202e;end";
+        let cases = [
+            format!("{payload}\n"),
+            format!("# {payload}\n"),
+            format!("**{payload}**\n"),
+            format!("[{payload}](https://example.com)\n"),
+            format!("[label](https://example.com/{payload})\n"),
+            format!("![{payload}](image.png)\n"),
+            format!("![alt]({payload}.png)\n"),
+            format!("| text |\n| --- |\n| {payload} |\n"),
+            format!("before <span>{payload}</span> after\n"),
+            format!("[label][ref]\n\n[ref]: https://example.com/{payload}\n"),
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            let render_case = |md: &str| {
+                render(
+                    md,
+                    200,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap()
+            };
+            for input in &cases {
+                let expected = input
+                    .replace("&#27;", "\u{241b}")
+                    .replace("&#x202e;", "\u{fffd}");
+                let actual = render_case(input);
+                assert_eq!(actual, render_case(&expected), "{input:?}");
+                let out = actual.join("\n");
+                assert!(!out.contains(['\u{202e}', '\u{2066}']), "{out:?}");
+                assert!(!out.contains("\x1b[31m"), "{out:?}");
+                assert!(strip_ansi(&out).contains("left␛[31mright�end"), "{out:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn decoded_entities_cannot_emit_terminal_commands() {
+        let input = "&#27;]52;c;payload&#7; &#27;[2J &#x202a; &#x2066; &#x2069;\n";
+        let out = render_plain(input).join("\n");
+        assert!(out.contains("␛]52;c;payload␇"), "{out:?}");
+        assert!(out.contains("␛[2J"), "{out:?}");
+        assert!(
+            !out.chars()
+                .any(|c| peek_io::sanitize::control_replacement(c).is_some()),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn ordinary_entities_and_unicode_remain_readable() {
+        let out = render_plain("&amp; &copy; &#x1f642; café 日本語\n").join("\n");
+        assert_eq!(out, "& © 🙂 café 日本語");
+        let code = render_plain("`&amp; &#27;`\n").join("\n");
+        assert_eq!(code, "&amp; &#27;");
+    }
+
+    #[test]
+    fn html_events_are_sanitized_without_changing_their_structure() {
+        // HTML rendering remains deferred; guard the event boundary used by future handlers.
+        for event in [
+            Event::Html("<p>\x1b[31mtext\u{202e}</p>\n".into()),
+            Event::InlineHtml("<span title=\"\x1b[31m\u{202e}\">".into()),
+        ] {
+            match sanitize_event(event) {
+                Event::Html(text) | Event::InlineHtml(text) => {
+                    assert!(!text.contains(['\x1b', '\u{202e}']));
+                    assert!(text.contains("␛[31m�") || text.contains("␛[31mtext�"));
+                    assert!(text.starts_with('<'));
+                }
+                other => panic!("expected an HTML event, got {other:?}"),
+            }
+        }
     }
 
     #[test]
