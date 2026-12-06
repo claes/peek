@@ -301,6 +301,43 @@ mod tests {
     }
 
     #[test]
+    fn nested_same_attributes_remain_active_until_the_outer_close() {
+        // Fixture sections 14 and 28; CommonMark nested emphasis and strong emphasis.
+        for (input, attr) in [
+            ("*outer *inner* tail* outside\n", Attr::Italic),
+            ("**outer **inner** tail** outside\n", Attr::Bold),
+        ] {
+            let out = render_styled(input);
+            assert_eq!(strip_ansi(&out), "outer inner tail outside");
+            for word in ["outer", "inner", "tail"] {
+                let mut style = String::new();
+                style_at(&out, word).write(&mut style);
+                assert!(style.contains(attr.open()), "{word}: {out:?}");
+            }
+            let mut outside = String::new();
+            style_at(&out, "outside").write(&mut outside);
+            assert!(!outside.contains(attr.open()), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn closing_a_different_attribute_preserves_the_outer_one() {
+        let out = render_styled("*outer **inner** tail* outside\n");
+        assert_eq!(strip_ansi(&out), "outer inner tail outside");
+        let mut inner = String::new();
+        style_at(&out, "inner").write(&mut inner);
+        assert!(
+            inner.contains(Attr::Italic.open()) && inner.contains(Attr::Bold.open()),
+            "{out:?}"
+        );
+        let mut tail = String::new();
+        style_at(&out, "tail").write(&mut tail);
+        assert!(tail.contains(Attr::Italic.open()), "{out:?}");
+        assert!(!tail.contains(Attr::Bold.open()), "{out:?}");
+        assert!(style_at(&out, "outside").is_empty(), "{out:?}");
+    }
+
+    #[test]
     fn line_endings_render_equivalently() {
         // Fixture sections 6, 7, 15, and 21, plus both frontmatter formats.
         let cases = [

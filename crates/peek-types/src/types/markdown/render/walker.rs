@@ -31,6 +31,9 @@ pub(super) struct Walker<'a> {
     /// link or image. End(Link/Image) pops the entry and appends a
     /// ` (url)` suffix in muted style when the URL is informative.
     inline_targets: Vec<InlineTarget>,
+    /// Nesting depth of each active attribute. A terminal's SGR state is
+    /// flat, so only the outermost close may disable an attribute.
+    inline_attrs: Vec<(Attr, usize)>,
     /// `true` when the current leaf was opened implicitly (a tight
     /// list item's bare Text triggered it), `false` for an explicit
     /// Paragraph / Heading event. Used to decide whether a nested
@@ -128,6 +131,7 @@ impl<'a> Walker<'a> {
             theme_name,
             leaf: None,
             inline_targets: Vec::new(),
+            inline_attrs: Vec::new(),
             leaf_implicit: false,
             containers: Vec::new(),
             suppress_next_blank: false,
@@ -414,13 +418,25 @@ impl<'a> Walker<'a> {
     fn push_inline_attr(&mut self, attr: Attr) {
         self.ensure_leaf_for_inline();
         if self.leaf.is_some() {
-            self.pending.push_str(self.style_mode.attr_open(attr));
+            if let Some((_, depth)) = self.inline_attrs.iter_mut().find(|(open, _)| *open == attr) {
+                *depth += 1;
+            } else {
+                self.pending.push_str(self.style_mode.attr_open(attr));
+                self.inline_attrs.push((attr, 1));
+            }
         }
     }
 
     fn pop_inline_attr(&mut self, attr: Attr) {
-        if self.leaf.is_some() {
-            self.pending.push_str(self.style_mode.attr_close(attr));
+        if self.leaf.is_some()
+            && let Some(index) = self.inline_attrs.iter().position(|(open, _)| *open == attr)
+        {
+            let depth = &mut self.inline_attrs[index].1;
+            *depth -= 1;
+            if *depth == 0 {
+                self.inline_attrs.remove(index);
+                self.pending.push_str(self.style_mode.attr_close(attr));
+            }
         }
     }
 
@@ -434,16 +450,12 @@ impl<'a> Walker<'a> {
         let suppress_suffix =
             matches!(link_type, LinkType::Autolink | LinkType::Email) || url.is_empty();
         let url = if suppress_suffix { String::new() } else { url };
-        self.pending
-            .push_str(self.style_mode.attr_open(Attr::Underline));
+        self.push_inline_attr(Attr::Underline);
         self.inline_targets.push(InlineTarget::Link { url });
     }
 
     fn end_link(&mut self) {
-        if self.leaf.is_some() {
-            self.pending
-                .push_str(self.style_mode.attr_close(Attr::Underline));
-        }
+        self.pop_inline_attr(Attr::Underline);
         if let Some(InlineTarget::Link { url }) = self.inline_targets.pop()
             && !url.is_empty()
             && self.leaf.is_some()
