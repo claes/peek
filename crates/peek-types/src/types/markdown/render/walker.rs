@@ -14,7 +14,7 @@ use peek_theme::{Attr, PeekTheme, PeekThemeName, StyleMode, ThemeManager, displa
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
 use super::table;
-use super::wrap::{InlineText, wrap_with_prefix};
+use super::wrap::{InlineText, wrap_with_prefixes};
 use crate::viewer::highlight_lines;
 use crate::viewer::ui::expand_tabs;
 
@@ -681,7 +681,7 @@ impl<'a> Walker<'a> {
         }
         let first_prefix = self.first_line_prefix();
         let cont_prefix = self.continuation_prefix();
-        let lines = wrap_with_prefix_split(&first_prefix, &cont_prefix, body, self.width);
+        let lines = wrap_with_prefixes(&first_prefix, &cont_prefix, body, self.width);
         for line in lines {
             self.out.push(line);
         }
@@ -733,23 +733,4 @@ impl<'a> Walker<'a> {
 
 fn blockquote_rail(theme: &PeekTheme) -> String {
     theme.paint_muted("▍ ")
-}
-
-/// Wrap a body with separate first-line + continuation prefixes. Built
-/// on the shared `wrap_with_prefix` — the first chunk gets the leading
-/// prefix, every later chunk gets the continuation form.
-fn wrap_with_prefix_split(first: &str, cont: &str, body: &InlineText, width: usize) -> Vec<String> {
-    // Wrap once at the continuation width (the conservative budget),
-    // then swap the first row's prefix back to the leading form. This
-    // keeps the math simple at the cost of a slightly narrower first
-    // row when the two prefixes differ in width — fine in practice,
-    // since first/cont differ only by marker glyph width (≤ 4 cols).
-    let mut rows = wrap_with_prefix(cont, body, width);
-    if rows.is_empty() {
-        rows.push(first.to_string());
-        return rows;
-    }
-    let first_body = rows[0].strip_prefix(cont).unwrap_or(&rows[0]).to_string();
-    rows[0] = format!("{first}{first_body}");
-    rows
 }

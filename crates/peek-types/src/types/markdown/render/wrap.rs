@@ -130,8 +130,14 @@ fn tokens(body: &InlineText) -> Vec<Token> {
 
 /// Wrap at prose word boundaries, splitting oversized words without losing
 /// code whitespace. Each emitted row starts its body after the container prefix.
-pub(super) fn wrap_with_prefix(prefix: &str, body: &InlineText, width: usize) -> Vec<String> {
-    let budget = width.saturating_sub(display_width(prefix)).max(1);
+pub(super) fn wrap_with_prefixes(
+    first: &str,
+    cont: &str,
+    body: &InlineText,
+    width: usize,
+) -> Vec<String> {
+    let mut budget = width.saturating_sub(display_width(first)).max(1);
+    let continuation_budget = width.saturating_sub(display_width(cont)).max(1);
     let mut out = Vec::new();
     let mut line = String::new();
     let mut col = 0;
@@ -140,14 +146,16 @@ pub(super) fn wrap_with_prefix(prefix: &str, body: &InlineText, width: usize) ->
     for token in tokens(body) {
         match token {
             Token::Break => {
-                finish_row(&mut out, &mut line, &active, prefix);
+                finish_row(&mut out, &mut line, &active, first, cont);
+                budget = continuation_budget;
                 col = 0;
                 has_text = false;
             }
             Token::Style(text) => append_style(&mut line, &mut active, &text),
             Token::Word { text, width } => {
                 if has_text && col + 1 + width > budget {
-                    finish_row(&mut out, &mut line, &active, prefix);
+                    finish_row(&mut out, &mut line, &active, first, cont);
+                    budget = continuation_budget;
                     col = 0;
                     has_text = false;
                 }
@@ -162,7 +170,8 @@ pub(super) fn wrap_with_prefix(prefix: &str, body: &InlineText, width: usize) ->
                             for c in text.chars() {
                                 let cw = UnicodeWidthChar::width(c).unwrap_or(0);
                                 if cw > 0 && col > 0 && col + cw > budget {
-                                    finish_row(&mut out, &mut line, &active, prefix);
+                                    finish_row(&mut out, &mut line, &active, first, cont);
+                                    budget = continuation_budget;
                                     col = 0;
                                 }
                                 line.push(c);
@@ -175,7 +184,7 @@ pub(super) fn wrap_with_prefix(prefix: &str, body: &InlineText, width: usize) ->
             }
         }
     }
-    finish_row(&mut out, &mut line, &active, prefix);
+    finish_row(&mut out, &mut line, &active, first, cont);
     out
 }
 
@@ -188,10 +197,17 @@ fn append_style(line: &mut String, active: &mut ActiveStyle, text: &str) {
     line.push_str(text);
 }
 
-fn finish_row(out: &mut Vec<String>, line: &mut String, active: &ActiveStyle, prefix: &str) {
+fn finish_row(
+    out: &mut Vec<String>,
+    line: &mut String,
+    active: &ActiveStyle,
+    first: &str,
+    cont: &str,
+) {
     if !active.is_empty() {
         line.push_str(RESET_ALL);
     }
+    let prefix = if out.is_empty() { first } else { cont };
     out.push(format!("{prefix}{line}"));
     line.clear();
     active.write(line);

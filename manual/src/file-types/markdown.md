@@ -13,7 +13,7 @@ Markdown: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn`.
   - Tables drawn with box-drawing characters
   - Fenced code blocks, highlighted with syntect in their declared language
   - Emphasis, strong, and strikethrough text
-  - Inline code
+  - Inline code, preserving its spaces, including spans that contain only spaces
   - Links, shown as underlined text followed by a dim URL
   - Images
   - Footnote references and definitions
@@ -25,6 +25,10 @@ Markdown: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn`.
   `Tab`. With `--raw`, peek opens this view first.
 
 `--plain` removes the rendered view.
+
+Two trailing spaces or a backslash before a newline create a hard line break in the rendered view.
+Ordinary source line breaks reflow as spaces. Nested emphasis and inline styles stay active across
+wrapped rows, while list markers appear only on the first row of each item.
 
 The rendered view normalizes line endings and replaces null characters with `�`. It sanitizes
 terminal controls in document text and decoded entities before adding its own ANSI styles.

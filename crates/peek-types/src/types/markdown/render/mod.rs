@@ -8,6 +8,7 @@
 //! Inline styles ride along as SGR open/close pairs inside the
 //! accumulated text; `wrap` re-applies the active style after each cut
 //! so styled spans survive a line break.
+//! Code spans retain literal whitespace separately from reflowable prose.
 //!
 //! Normalize Markdown input before parsing. Sanitize decoded event content
 //! before styling; finished output retains the renderer's own SGR sequences.
@@ -417,6 +418,155 @@ mod tests {
                 assert_eq!(code.bg(), mode.bg_seq(tm.peek_theme().surface), "{out:?}");
                 assert!(style_at(&out, "afterspan").bg().is_empty(), "{out:?}");
             }
+        }
+    }
+
+    #[test]
+    fn container_prefixes_survive_forced_and_automatic_breaks() {
+        // Fixture sections 6, 7, 8, 15, 18, 19, and 28.
+        let cases = [
+            (
+                "> 9. **alpha beta gamma delta epsilon  \n>    zeta eta theta iota kappa**\n",
+                "9.",
+                "▍    ",
+                1,
+            ),
+            (
+                "> - outer\n>   - **alpha beta gamma delta epsilon  \n>     zeta eta theta iota kappa**\n",
+                "•",
+                "▍     ",
+                2,
+            ),
+            (
+                "- outer\n  > *alpha beta gamma delta epsilon  \n  > zeta eta theta iota kappa*\n",
+                "•",
+                "  ▍ ",
+                1,
+            ),
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for width in [20, 37, 80] {
+                for (input, marker, continuation, count) in cases {
+                    let rows = render(
+                        input,
+                        width,
+                        tm.peek_theme(),
+                        mode,
+                        &tm,
+                        PeekThemeName::default(),
+                    )
+                    .unwrap();
+                    let text: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+                    let joined = text.join("\n");
+                    assert_eq!(joined.matches(marker).count(), count, "{joined:?}");
+                    assert!(
+                        rows.iter()
+                            .all(|row| peek_theme::display_width(row) <= width),
+                        "{rows:?}"
+                    );
+                    let zeta = text.iter().find(|row| row.contains("zeta")).unwrap();
+                    assert!(zeta.starts_with(continuation), "{joined:?}");
+                    for word in [
+                        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta",
+                        "iota", "kappa",
+                    ] {
+                        assert_eq!(
+                            joined
+                                .split_whitespace()
+                                .filter(|part| *part == word)
+                                .count(),
+                            1,
+                            "{joined:?}"
+                        );
+                    }
+                    if mode == StyleMode::Plain {
+                        assert!(!rows.join("\n").contains('\x1b'));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn continuation_rows_keep_inline_styles_without_styling_gutters() {
+        let input = "> - **before [link](url) `code  span` alpha beta gamma  \n>   afterspan delta epsilon**\n";
+        for mode in [
+            StyleMode::TrueColor,
+            StyleMode::Ansi256,
+            StyleMode::Ansi16,
+            StyleMode::Grayscale,
+        ] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for width in [20, 80] {
+                let rows = render(
+                    input,
+                    width,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap();
+                let out = rows.join("\n");
+                assert_eq!(strip_ansi(&out).matches('•').count(), 1, "{out:?}");
+                assert!(
+                    rows.iter()
+                        .skip(1)
+                        .all(|row| strip_ansi(row).starts_with("▍   ")),
+                    "{out:?}"
+                );
+                assert!(
+                    rows.iter()
+                        .all(|row| peek_theme::display_width(row) <= width),
+                    "{out:?}"
+                );
+                assert!(strip_ansi(&out).contains("code  span"), "{out:?}");
+                let mut after = String::new();
+                style_at(&out, "afterspan").write(&mut after);
+                assert!(after.contains(Attr::Bold.open()), "{out:?}");
+                let mut active = ActiveStyle::default();
+                for token in scan(&out) {
+                    match token {
+                        Sgr::Esc(escape) => active.observe(escape),
+                        Sgr::Text(text) if text.contains('▍') => {
+                            let mut style = String::new();
+                            active.write(&mut style);
+                            assert!(!style.contains(Attr::Bold.open()), "{out:?}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn first_line_prefix_is_included_in_the_width_budget() {
+        let input =
+            "Paragraph[^long-label].\n\n[^long-label]: alpha beta gamma delta epsilon zeta\n";
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            let rows = render(
+                input,
+                20,
+                tm.peek_theme(),
+                mode,
+                &tm,
+                PeekThemeName::default(),
+            )
+            .unwrap();
+            assert!(
+                rows.iter().all(|row| peek_theme::display_width(row) <= 20),
+                "{rows:?}"
+            );
+            let text: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+            let definition = text
+                .iter()
+                .find(|row| row.contains("[^long-label]:"))
+                .unwrap();
+            assert!(definition.ends_with("alpha"), "{text:?}");
+            assert_eq!(text.join("\n").matches("[^long-label]:").count(), 1);
         }
     }
 
