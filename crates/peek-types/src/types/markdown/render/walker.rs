@@ -167,6 +167,10 @@ impl<'a> Walker<'a> {
 
             Event::Start(Tag::List(start)) => {
                 self.flush_open_leaf();
+                if self.emit_unused_item_marker() {
+                    // Give a parent with no paragraph its own marker row.
+                    self.suppress_next_blank = true;
+                }
                 self.push_list(start);
             }
             Event::End(TagEnd::List(_)) => self.pop_list(),
@@ -649,10 +653,13 @@ impl<'a> Walker<'a> {
         let Some(t) = self.table.take() else {
             return;
         };
-        let prefix = self.continuation_prefix();
-        let available = self.width.saturating_sub(display_width(&prefix)).max(8);
+        let first = self.first_line_prefix();
+        let cont = self.continuation_prefix();
+        let prefix_width = display_width(&first).max(display_width(&cont));
+        let available = self.width.saturating_sub(prefix_width).max(8);
         let rows = table::render(&t.head, &t.body, &t.alignments, available, self.theme);
-        for row in rows {
+        for (index, row) in rows.into_iter().enumerate() {
+            let prefix = if index == 0 { &first } else { &cont };
             self.out.push(format!("{prefix}{row}"));
         }
     }
@@ -667,8 +674,6 @@ impl<'a> Walker<'a> {
     /// lines with the same tint — skip the per-row paint here so
     /// double-painting doesn't show seams.
     fn emit_code_block(&mut self, body: &str, lang: &str) {
-        let prefix = self.continuation_prefix();
-        let prefix_w = display_width(&prefix);
         let indent = "  ";
         let highlighted: Option<Vec<String>> = (!lang.is_empty()
             && self.style_mode != StyleMode::Plain)
@@ -684,7 +689,7 @@ impl<'a> Walker<'a> {
             })
             .flatten();
 
-        let rows: Vec<String> = match highlighted {
+        let mut rows: Vec<String> = match highlighted {
             Some(lines) => lines,
             None => body
                 .lines()
@@ -692,9 +697,15 @@ impl<'a> Walker<'a> {
                 .collect(),
         };
 
+        if rows.is_empty() {
+            rows.push(String::new());
+        }
+        let first = self.first_line_prefix();
+        let cont = self.continuation_prefix();
         let inside_bq = self.bq_depth > 0;
-        let avail = self.width.saturating_sub(prefix_w).max(1);
-        for row in rows {
+        for (index, row) in rows.into_iter().enumerate() {
+            let prefix = if index == 0 { &first } else { &cont };
+            let avail = self.width.saturating_sub(display_width(prefix)).max(1);
             let body = format!("{indent}{row}");
             let painted = if inside_bq {
                 body
@@ -707,7 +718,7 @@ impl<'a> Walker<'a> {
 
     fn emit_rule(&mut self) {
         self.maybe_blank_separator();
-        let prefix = self.continuation_prefix();
+        let prefix = self.first_line_prefix();
         let avail = self.width.saturating_sub(display_width(&prefix)).max(1);
         let rule = self.theme.paint_muted(&"─".repeat(avail));
         self.out.push(format!("{prefix}{rule}"));

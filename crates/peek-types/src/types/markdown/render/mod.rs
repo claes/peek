@@ -272,6 +272,76 @@ mod tests {
     }
 
     #[test]
+    fn block_first_items_keep_markers_on_the_first_block_row() {
+        // New block-first cases for fixture sections 18 and 28.
+        let cases = [
+            ("- ```text\n  hello\n  world\n  ```\n", "•", "hello"),
+            ("- > quote\n", "•", "▍ quote"),
+            ("- > ```text\n  > hello\n  > ```\n", "•", "hello"),
+            ("- | head |\n  | --- |\n  | cell |\n", "•", "┌"),
+            ("- # heading\n", "•", "heading"),
+            ("3. ---\n", "3.", "─"),
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for width in [20, 80] {
+                for (input, marker, content) in cases {
+                    let rows = render(
+                        input,
+                        width,
+                        tm.peek_theme(),
+                        mode,
+                        &tm,
+                        PeekThemeName::default(),
+                    )
+                    .unwrap();
+                    let text: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+                    let first = text.iter().find(|row| !row.trim().is_empty()).unwrap();
+                    assert!(
+                        first.starts_with(marker) && first.contains(content),
+                        "{input:?}: {text:?}"
+                    );
+                    assert_eq!(text.join("\n").matches(marker).count(), 1, "{text:?}");
+                    assert!(
+                        rows.iter()
+                            .all(|row| peek_theme::display_width(row) <= width),
+                        "{rows:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn list_first_items_show_the_parent_marker_separately() {
+        for (input, expected) in [
+            ("- - child\n", vec!["•", "  • child"]),
+            ("- - - last\n", vec!["•", "  •", "    • last"]),
+            ("3. - child\n", vec!["3.", "   • child"]),
+        ] {
+            let rows = render_plain(input);
+            let text: Vec<_> = rows.iter().map(|row| row.trim_end()).collect();
+            assert_eq!(text, expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn code_blocks_do_not_duplicate_or_drop_item_markers() {
+        let rows = render_plain("- parent\n  - ```text\n    code\n    ```\n");
+        assert_eq!(rows.join("\n").matches('•').count(), 2);
+        assert!(
+            rows.iter()
+                .any(|row| row.starts_with("  • ") && row.contains("code")),
+            "{rows:?}"
+        );
+        let rows = render_plain("- first\n\n  ```text\n  code\n  ```\n");
+        assert_eq!(rows.join("\n").matches('•').count(), 1, "{rows:?}");
+        let rows = render_plain("- ```\n  ```\n");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].trim_end(), "•");
+    }
+
+    #[test]
     fn hard_breaks_start_new_rows_and_soft_breaks_reflow() {
         // Fixture sections 6 and 15; CommonMark 0.31.2 hard/soft line breaks.
         for separator in ["  \n", "\\\n"] {
