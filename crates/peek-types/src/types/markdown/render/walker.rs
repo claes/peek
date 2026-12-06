@@ -267,7 +267,7 @@ impl<'a> Walker<'a> {
                 self.ensure_leaf_for_inline();
                 if self.leaf.is_some() {
                     let txt = format!("[^{label}]");
-                    self.pending.push_str(&self.theme.paint_accent(&txt));
+                    self.pending.push_painted(&self.theme.paint_accent(&txt));
                 }
             }
 
@@ -350,17 +350,23 @@ impl<'a> Walker<'a> {
         self.leaf = Some(leaf);
         self.leaf_implicit = false;
         self.pending.clear();
+        if matches!(self.leaf, Some(Leaf::Heading(_))) {
+            // Track the heading foreground as the parent style of inline spans.
+            self.pending
+                .push_str(&self.style_mode.fg_seq(self.theme.heading));
+        }
     }
 
     fn close_leaf(&mut self) {
         let Some(leaf) = self.leaf.take() else {
             return;
         };
-        let body = std::mem::take(&mut self.pending);
+        let mut body = std::mem::take(&mut self.pending);
         match &leaf {
             Leaf::Paragraph => self.emit_lines(&body),
             Leaf::Heading(level) => {
-                self.emit_lines(&style_heading(body, *level, self.theme));
+                body.push_str(self.style_mode.reset_fg());
+                self.emit_lines(&body);
                 if matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
                     self.emit_heading_underline(*level);
                 }
@@ -472,13 +478,14 @@ impl<'a> Walker<'a> {
         // The alt-text events flow inside Start/End image as Text.
         // Mark the alt with `[image: ` … `]` so it's recognisable in a
         // terminal-only render.
-        self.pending.push_str(&self.theme.paint_muted("[image: "));
+        self.pending
+            .push_painted(&self.theme.paint_muted("[image: "));
         self.inline_targets.push(InlineTarget::Image { url });
     }
 
     fn end_image(&mut self) {
         if self.leaf.is_some() {
-            self.pending.push_str(&self.theme.paint_muted("]"));
+            self.pending.push_painted(&self.theme.paint_muted("]"));
         }
         if let Some(InlineTarget::Image { url }) = self.inline_targets.pop()
             && !url.is_empty()
@@ -490,7 +497,7 @@ impl<'a> Walker<'a> {
 
     fn append_target_suffix(&mut self, url: &str) {
         let suffix = format!(" ({url})");
-        self.pending.push_str(&self.theme.paint_muted(&suffix));
+        self.pending.push_painted(&self.theme.paint_muted(&suffix));
     }
 
     /// Flush an open leaf — emits its accumulated body so a new
@@ -722,13 +729,6 @@ impl<'a> Walker<'a> {
         }
         out
     }
-}
-
-fn style_heading(mut text: InlineText, level: HeadingLevel, theme: &PeekTheme) -> InlineText {
-    let _ = level;
-    text.prepend(&theme.style_mode.fg_seq(theme.heading));
-    text.push_str(theme.style_mode.reset());
-    text
 }
 
 fn blockquote_rail(theme: &PeekTheme) -> String {

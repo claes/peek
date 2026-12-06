@@ -338,6 +338,89 @@ mod tests {
     }
 
     #[test]
+    fn temporary_inline_paint_restores_enclosing_attributes() {
+        // Fixture sections 5, 14, 16, 17, and 28.
+        let mode = StyleMode::TrueColor;
+        let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+        for (fence, attrs) in [
+            ("*", vec![Attr::Italic]),
+            ("**", vec![Attr::Bold]),
+            ("***", vec![Attr::Italic, Attr::Bold]),
+        ] {
+            for span in ["[label](url)", "![alt](pic.png)", "`code`", "[^a]"] {
+                let input =
+                    format!("{fence}before {span} afterspan{fence} outside\n\n[^a]: note\n");
+                let out = render(
+                    &input,
+                    80,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap()
+                .join("\n");
+                let mut after = String::new();
+                style_at(&out, "afterspan").write(&mut after);
+                let mut outside = String::new();
+                style_at(&out, "outside").write(&mut outside);
+                for attr in &attrs {
+                    assert!(after.contains(attr.open()), "{input:?}: {out:?}");
+                    assert!(!outside.contains(attr.open()), "{input:?}: {out:?}");
+                }
+            }
+        }
+        let out = render_styled("**[![alt](pic.png)](url) afterspan** outside\n");
+        let mut alt = String::new();
+        style_at(&out, "alt").write(&mut alt);
+        assert!(
+            alt.contains(Attr::Bold.open()) && alt.contains(Attr::Underline.open()),
+            "{out:?}"
+        );
+        let mut after = String::new();
+        style_at(&out, "afterspan").write(&mut after);
+        assert!(
+            after.contains(Attr::Bold.open()) && !after.contains(Attr::Underline.open()),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn temporary_inline_paint_restores_heading_colors() {
+        let mode = StyleMode::TrueColor;
+        let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+        for span in ["[label](url)", "![alt](pic.png)", "`code`"] {
+            let input = format!("# before {span} afterspan\n\noutside\n");
+            let out = render(
+                &input,
+                80,
+                tm.peek_theme(),
+                mode,
+                &tm,
+                PeekThemeName::default(),
+            )
+            .unwrap()
+            .join("\n");
+            assert_eq!(
+                style_at(&out, "afterspan").fg(),
+                mode.fg_seq(tm.peek_theme().heading),
+                "{out:?}"
+            );
+            assert!(style_at(&out, "outside").is_empty(), "{out:?}");
+            if span == "`code`" {
+                let code = style_at(&out, "code");
+                assert_eq!(
+                    code.fg(),
+                    mode.fg_seq(tm.peek_theme().foreground),
+                    "{out:?}"
+                );
+                assert_eq!(code.bg(), mode.bg_seq(tm.peek_theme().surface), "{out:?}");
+                assert!(style_at(&out, "afterspan").bg().is_empty(), "{out:?}");
+            }
+        }
+    }
+
+    #[test]
     fn line_endings_render_equivalently() {
         // Fixture sections 6, 7, 15, and 21, plus both frontmatter formats.
         let cases = [

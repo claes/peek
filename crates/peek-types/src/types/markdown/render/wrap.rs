@@ -13,10 +13,16 @@ use unicode_width::UnicodeWidthChar;
 pub(super) struct InlineText {
     pub(super) text: String,
     literal: Vec<Range<usize>>,
+    active: ActiveStyle,
 }
 
 impl InlineText {
     pub(super) fn push_str(&mut self, text: &str) {
+        for token in scan(text) {
+            if let Sgr::Esc(escape) = token {
+                self.active.observe(escape);
+            }
+        }
         self.text.push_str(text);
     }
 
@@ -25,22 +31,30 @@ impl InlineText {
     }
 
     pub(super) fn push_literal(&mut self, text: &str) {
-        let start = self.text.len();
-        self.text.push_str(text);
-        self.literal.push(start..self.text.len());
+        self.push_scoped(text, true);
     }
 
-    pub(super) fn prepend(&mut self, prefix: &str) {
-        self.text.insert_str(0, prefix);
-        for range in &mut self.literal {
-            range.start += prefix.len();
-            range.end += prefix.len();
+    pub(super) fn push_painted(&mut self, text: &str) {
+        self.push_scoped(text, false);
+    }
+
+    /// Paint helpers may reset colors or all attributes. Restore the
+    /// enclosing style without adding a universal reset around inline code.
+    fn push_scoped(&mut self, text: &str, literal: bool) {
+        let mut restore = String::new();
+        self.active.write(&mut restore);
+        let start = self.text.len();
+        self.push_str(text);
+        if literal {
+            self.literal.push(start..self.text.len());
         }
+        self.push_str(&restore);
     }
 
     pub(super) fn clear(&mut self) {
         self.text.clear();
         self.literal.clear();
+        self.active = ActiveStyle::default();
     }
 
     pub(super) fn is_empty(&self) -> bool {
