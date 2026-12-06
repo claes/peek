@@ -129,7 +129,11 @@ impl ViewerState {
         // decompressed inner content.
         let (source_clone, retried) =
             peek_detect::resolve_transparent(self.frame().source.clone(), retried);
-        let modes = (self.mode_builder)(&source_clone, &retried, false)?;
+        let modes = (self.mode_builder)(
+            &source_clone,
+            &retried,
+            crate::compose::ComposeIntent::Ordinary,
+        )?;
         let file_info = crate::gather::gather(&source_clone, &retried)?;
         let frame = self.frame_mut();
         frame.source = source_clone;

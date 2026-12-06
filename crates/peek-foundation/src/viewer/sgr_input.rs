@@ -1,16 +1,43 @@
 //! Styled-text input adapter. Parses untrusted controls before sanitizing
-//! printable text, then regenerates only supported SGR. The line source
+//! printable text, then regenerates supported SGR and validated OSC 8 links. The line source
 //! snapshots this small state for random access; no styled document cache
 //! or temporary output file is needed.
 
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use peek_io::lines::LineTransform;
+use peek_theme::hyperlink::{self, CLOSE_LINK, Hyperlink, MAX_OSC_BYTES};
 use peek_theme::{InputStyle, StyleMode};
+
+static NEXT_NAMESPACE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct CellStyle {
+    font: InputStyle,
+    link: Option<Hyperlink>,
+}
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct SgrDecoder {
     state: State,
     style: InputStyle,
+    link: Option<Hyperlink>,
+    namespace: u64,
+    ordinal: u64,
+}
+
+impl Default for SgrDecoder {
+    fn default() -> Self {
+        Self {
+            state: State::Text,
+            style: InputStyle::default(),
+            link: None,
+            namespace: NEXT_NAMESPACE.fetch_add(1, Ordering::Relaxed),
+            ordinal: 0,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -23,10 +50,21 @@ enum State {
     ControlString {
         osc: bool,
         escape: bool,
+        body: String,
+        invalid: bool,
     },
 }
 
 impl LineTransform for SgrDecoder {
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.link.as_ref().map_or(0, Hyperlink::retained_bytes)
+            + match &self.state {
+                State::ControlString { body, .. } | State::Csi(body, _) => body.capacity(),
+                _ => 0,
+            }
+    }
+
     fn clone_state(&self) -> Box<dyn LineTransform> {
         Box::new(self.clone())
     }
@@ -49,15 +87,72 @@ impl SgrDecoder {
         match mode {
             StyleMode::TrueColor => line.to_owned(),
             StyleMode::Plain => peek_theme::strip_ansi(line),
-            _ => Self::default().render(line, mode),
+            _ => {
+                let mut out = String::new();
+                let mut style = InputStyle::default();
+                for token in peek_theme::scan(line) {
+                    match token {
+                        peek_theme::Sgr::Text(text) => out.push_str(text),
+                        peek_theme::Sgr::Esc(esc) => {
+                            if let Some(body) =
+                                esc.strip_prefix("\x1b[").and_then(|s| s.strip_suffix('m'))
+                            {
+                                style.apply(body);
+                                out.push_str(mode.reset());
+                                style.write(&mut out, mode);
+                            } else if hyperlink::canonical(esc).is_some() {
+                                out.push_str(esc);
+                            }
+                        }
+                    }
+                }
+                out
+            }
         }
+    }
+
+    fn cell_style(&self) -> CellStyle {
+        CellStyle {
+            font: self.style,
+            link: self.link.clone(),
+        }
+    }
+
+    fn apply_link(&mut self, body: &str, invalid: bool) {
+        if body != "8" && !body.starts_with("8;") {
+            return;
+        }
+        self.link = None;
+        if invalid {
+            return;
+        }
+        let Some((params, uri)) = hyperlink::payload(body) else {
+            return;
+        };
+        if uri.is_empty() {
+            return;
+        }
+        self.ordinal = self.ordinal.saturating_add(1);
+        let input_id = params
+            .split(':')
+            .filter_map(|s| s.strip_prefix("id="))
+            .find(|id| hyperlink::valid_id(id));
+        let id = match input_id {
+            Some(id) => {
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                id.hash(&mut hash);
+                format!("peek-{}-e{:x}", self.namespace, hash.finish())
+            }
+            None => format!("peek-{}-g{}", self.namespace, self.ordinal),
+        };
+        self.link = Hyperlink::new(uri, &id);
     }
 
     fn render(&mut self, line: &str, mode: StyleMode) -> String {
         let mut out = String::with_capacity(line.len());
-        let mut emitted = InputStyle::default();
+        let mut emitted = CellStyle::default();
         let overstrikes = line.contains('\x08');
-        let mut cells: Vec<(String, InputStyle)> = Vec::new();
+        let mut cells: Vec<(String, CellStyle)> = Vec::new();
         let mut cursor = 0usize;
         let mut text = String::new();
         // Runs are split only at controls, so combining and joined Unicode
@@ -77,16 +172,19 @@ impl SgrDecoder {
                             if glyph != "_" || old == "_" {
                                 *old = glyph.to_owned();
                             }
-                            let mut style = self.style;
-                            style.overstrike(*old_style, bold, underline);
+                            let mut style = self.cell_style();
+                            style.font.overstrike(old_style.font, bold, underline);
+                            if glyph == "_" && old != "_" {
+                                style.link = old_style.link.clone();
+                            }
                             *old_style = style;
                         } else {
-                            cells.push((glyph.to_owned(), self.style));
+                            cells.push((glyph.to_owned(), self.cell_style()));
                         }
                         cursor += 1;
                     }
                 } else {
-                    emit(&mut out, &clean, self.style, &mut emitted, mode);
+                    emit(&mut out, &clean, self.cell_style(), &mut emitted, mode);
                 }
                 text.clear();
             }
@@ -98,10 +196,14 @@ impl SgrDecoder {
                     '\u{9d}' => State::ControlString {
                         osc: true,
                         escape: false,
+                        body: String::new(),
+                        invalid: false,
                     },
                     '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => State::ControlString {
                         osc: false,
                         escape: false,
+                        body: String::new(),
+                        invalid: false,
                     },
                     '\x08' if overstrikes => {
                         cursor = cursor.saturating_sub(1);
@@ -109,10 +211,10 @@ impl SgrDecoder {
                     }
                     '\t' => {
                         if overstrikes {
-                            cells.push(("\t".into(), self.style));
+                            cells.push(("\t".into(), self.cell_style()));
                             cursor = cells.len();
                         } else {
-                            emit(&mut out, "\t", self.style, &mut emitted, mode);
+                            emit(&mut out, "\t", self.cell_style(), &mut emitted, mode);
                         }
                         State::Text
                     }
@@ -121,10 +223,10 @@ impl SgrDecoder {
                         let raw = c.to_string();
                         let clean = peek_io::sanitize_terminal_controls(&raw);
                         if overstrikes {
-                            cells.push((clean.into_owned(), self.style));
+                            cells.push((clean.into_owned(), self.cell_style()));
                             cursor = cells.len();
                         } else {
-                            emit(&mut out, &clean, self.style, &mut emitted, mode);
+                            emit(&mut out, &clean, self.cell_style(), &mut emitted, mode);
                         }
                         State::Text
                     }
@@ -134,10 +236,14 @@ impl SgrDecoder {
                     ']' => State::ControlString {
                         osc: true,
                         escape: false,
+                        body: String::new(),
+                        invalid: false,
                     },
                     'P' | 'X' | '^' | '_' => State::ControlString {
                         osc: false,
                         escape: false,
+                        body: String::new(),
+                        invalid: false,
                     },
                     '\x1b' => State::Escape,
                     '\x20'..='\x2f' => State::Intermediate,
@@ -169,13 +275,38 @@ impl SgrDecoder {
                         State::Csi(body, invalid)
                     }
                 }
-                State::ControlString { osc, escape } => {
+                State::ControlString {
+                    osc,
+                    escape,
+                    mut body,
+                    mut invalid,
+                } => {
                     if (osc && c == '\x07') || c == '\u{9c}' || (escape && c == '\\') {
+                        if osc {
+                            self.apply_link(&body, invalid || (escape && c != '\\'));
+                        }
                         State::Text
                     } else {
+                        if c == '\n' {
+                            invalid = true;
+                        }
+                        if osc && !invalid {
+                            if escape {
+                                body.push('\x1b');
+                            }
+                            if c != '\x1b' {
+                                body.push(c);
+                            }
+                            if body.len() > MAX_OSC_BYTES {
+                                body.truncate(body.floor_char_boundary(MAX_OSC_BYTES));
+                                invalid = true;
+                            }
+                        }
                         State::ControlString {
                             osc,
                             escape: c == '\x1b',
+                            body,
+                            invalid,
                         }
                     }
                 }
@@ -186,7 +317,10 @@ impl SgrDecoder {
                 emit(&mut out, &glyph, style, &mut emitted, mode);
             }
         }
-        if emitted != InputStyle::default() {
+        if emitted.link.is_some() && mode != StyleMode::Plain {
+            out.push_str(CLOSE_LINK);
+        }
+        if emitted.font != InputStyle::default() {
             out.push_str(mode.reset());
         }
         expand_terminal_tabs(out)
@@ -219,18 +353,20 @@ fn expand_terminal_tabs(text: String) -> String {
     out
 }
 
-fn emit(
-    out: &mut String,
-    text: &str,
-    style: InputStyle,
-    emitted: &mut InputStyle,
-    mode: StyleMode,
-) {
-    if style != *emitted {
-        out.push_str(mode.reset());
-        style.write(out, mode);
-        *emitted = style;
+fn emit(out: &mut String, text: &str, style: CellStyle, emitted: &mut CellStyle, mode: StyleMode) {
+    if style.link != emitted.link && mode != StyleMode::Plain {
+        if emitted.link.is_some() {
+            out.push_str(CLOSE_LINK);
+        }
+        if let Some(link) = &style.link {
+            link.write_open(out);
+        }
     }
+    if style.font != emitted.font {
+        out.push_str(mode.reset());
+        style.font.write(out, mode);
+    }
+    *emitted = style;
     out.push_str(text);
 }
 
@@ -299,7 +435,10 @@ mod tests {
             "a\x1b[2Jb\x1b[?25lc\x1b]52;c;secret\x07d\x1b]8;;https://bad\x1b\\link\x1b]8;;\x1b\\\n\x1bPpayload\nmore\x1b\\safe\n",
         );
         assert_eq!(source.window(0..4).unwrap(), ["abcdlink", "", "safe"]);
-        assert!(source.iter_styled().all(|s| !s.unwrap().contains('\x1b')));
+        let styled = source.styled_window(0..3).unwrap();
+        assert!(styled[0].contains("https://bad"));
+        assert!(!styled[0].contains("52;c;") && !styled[0].contains("[2J"));
+        assert_eq!(&styled[1..], &["", "safe"]);
     }
 
     #[test]
@@ -365,5 +504,80 @@ mod tests {
         let slice = slice_styled_h(&styled, 4, 3);
         assert_eq!(strip_ansi(&slice), "efg");
         assert!(slice.contains(Attr::Bold.open()));
+    }
+
+    #[test]
+    fn hyperlinks_validate_terminators_and_preserve_ids_and_font_resets() {
+        let source = lines(
+            "\x1b]8;id=web;https://example.test/a;b\x07\x1b[1mone\x1b[0m two\nthree\x1b]8;;\x1b\\ plain\n\u{9d}8;;file:///tmp/test\u{9c}file\u{9d}8;;\u{9c}",
+        );
+        assert_eq!(
+            source.window(0..3).unwrap(),
+            ["one two", "three plain", "file"]
+        );
+        let styled = source.styled_window(0..3).unwrap();
+        let link = |s: &str| {
+            peek_theme::scan(s)
+                .find_map(|t| match t {
+                    peek_theme::Sgr::Esc(e) => hyperlink::canonical(e).flatten(),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(link(&styled[0]), link(&styled[1]));
+        assert!(styled[0].ends_with(CLOSE_LINK));
+        assert_eq!(styled, source.styled_window(0..3).unwrap());
+        for mode in [
+            StyleMode::TrueColor,
+            StyleMode::Ansi256,
+            StyleMode::Ansi16,
+            StyleMode::Grayscale,
+        ] {
+            let reduced = SgrDecoder::restyle(&styled[0], mode);
+            assert_eq!(link(&reduced), link(&styled[0]));
+            assert_eq!(peek_theme::strip_ansi(&reduced), "one two");
+        }
+        assert_eq!(SgrDecoder::restyle(&styled[0], StyleMode::Plain), "one two");
+    }
+
+    #[test]
+    fn hostile_links_clear_previous_targets_and_never_leak_payload() {
+        for bad in [
+            "relative".into(),
+            "https://bad/\u{202e}".into(),
+            format!("https://x/{}", "a".repeat(9000)),
+            format!("https://x/{}", "b".repeat(20000)),
+        ] {
+            let source = lines(&format!("\x1b]8;;https://valid\x07yes\x1b]8;;{bad}\x07no"));
+            let styled = source.styled_window(0..1).unwrap().pop().unwrap();
+            assert_eq!(peek_theme::strip_ansi(&styled), "yesno");
+            assert!(styled.contains(&format!("{CLOSE_LINK}no")));
+            assert!(!styled.contains("https://bad"));
+        }
+        let source = lines("\x1b]8;;https://x/\nincomplete\x07safe\n\x1b]52;c;secret\x07ok");
+        assert_eq!(source.styled_window(0..3).unwrap(), ["", "safe", "ok"]);
+    }
+
+    #[test]
+    fn link_ids_survive_checkpoint_replay_replacement_tabs_and_overstrikes() {
+        let text = format!(
+            "\x1b]8;id=x;https://first\x07start\n{}\x1b]8;id=x;https://first\x07again\n\x1b]8;;https://second\x07second",
+            "middle\n".repeat(300)
+        );
+        let source = lines(&text);
+        let all = source
+            .iter_styled()
+            .collect::<anyhow::Result<Vec<_>>>()
+            .unwrap();
+        for i in [290, 65, 1, 301, 302] {
+            assert_eq!(source.styled_window(i..i + 1).unwrap()[0], all[i]);
+        }
+        let first = peek_theme::scan(&all[0]).next().unwrap();
+        assert_eq!(first, peek_theme::scan(&all[301]).next().unwrap());
+        let source = lines("\x1b]8;;file:///tmp/x\x07界\tA\x1b]8;;\x07\x08_");
+        let row = source.styled_window(0..1).unwrap().pop().unwrap();
+        assert_eq!(peek_theme::strip_ansi(&row), "界      A");
+        assert!(row.contains("file:///tmp/x"));
+        assert!(row.ends_with(peek_theme::RESET_ALL));
     }
 }

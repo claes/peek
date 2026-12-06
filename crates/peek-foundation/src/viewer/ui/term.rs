@@ -30,6 +30,10 @@ struct TerminalGuard;
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = std::io::Write::write_all(
+            &mut io::stdout(),
+            peek_theme::hyperlink::CLOSE_LINK.as_bytes(),
+        );
         let _ = terminal::disable_raw_mode();
         let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
     }

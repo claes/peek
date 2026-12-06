@@ -2,12 +2,14 @@
 //! semantic color roles, and the shared syntax-highlighting resources.
 //!
 //! - [`name`]        — `PeekThemeName`, embedded `.tmTheme` data, parser entry point
+//! - [`hyperlink`]   — validated OSC 8 links and canonical encoding
 //! - [`input_style`] — validated input attributes and colors
 //! - [`sgr`]         — low-level SGR escape mechanics (color encoders, [`Attr`])
 //! - [`style_mode`]  — `StyleMode`: emission gate + color encoding budget; delegates to `sgr`
 //! - [`peek_theme`]  — `PeekTheme` semantic roles + paint helpers
 //! - [`manager`]     — `ThemeManager`: syntax set + theme set + active `PeekTheme`
 
+pub mod hyperlink;
 mod input_style;
 mod manager;
 mod name;

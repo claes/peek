@@ -73,7 +73,8 @@ first. peek doesn't count color words inside selectors, strings, or comments as 
 Use `--sgr` to view text whose colors and styles are encoded as **ANSI escape codes**. More
 precisely, peek interprets their text-styling function, **Select Graphic Rendition (SGR)**, defined
 by ECMA-48. For example, `ESC[1m` selects bold text and `ESC[31m` selects red text. SGR is the
-styling part of the broader family commonly called ANSI escape codes.
+styling part of the broader family commonly called ANSI escape codes. Peek also interprets **OSC 8**
+escape codes for clickable hyperlinks.
 
 This input mode works with files and stdin. It displays the supplied text instead of applying syntax
 highlighting or rendering Markdown, HTML, or structured data.
@@ -93,7 +94,7 @@ You can also view colored diffs, directory listings, search results, and saved c
 
 ```sh
 git -c color.ui=always diff | peek --sgr
-ls --color=always | peek --sgr
+ls --color=always --hyperlink=always | peek --sgr
 rg --color=always 'pattern' src/ | peek --sgr
 peek --sgr saved-output.log
 ```
@@ -107,11 +108,24 @@ overstrikes used for bold and underlined text. Tabs expand at eight-column stops
 wrapping use visible text, so formatting codes don't count toward line length or appear as search
 results.
 
-`--sgr` isn't a terminal emulator. It filters cursor movement, screen-clearing commands, hyperlinks,
-and other unsupported escape sequences. It doesn't reconstruct output from applications that redraw
-the screen or overwrite progress lines.
+OSC 8 links preserve their labels and targets through wrapping, horizontal pan, and search
+highlighting. Your terminal handles activation, often through a modified click. Peek doesn't launch
+a browser or resolve relative targets. Absolute web, `file:`, `mailto:`, and custom scheme targets
+are accepted after validation. Terminals without hyperlink support still show readable labels. Git
+output with OSC 8 links works through the same path. Git's color setting alone doesn't generate
+links.
+
+Peek limits OSC payloads to 16 KiB and canonical targets to 8 KiB. Invalid targets lose their link
+while their labels remain visible. Interactive output caps encoded hyperlink data at 8 MiB per
+frame. Cells beyond that limit display normally without links. Decoder checkpoints also have an 8
+MiB memory budget and replay earlier input when needed.
+
+`--sgr` isn't a terminal emulator. It filters cursor movement, screen-clearing commands, clipboard
+commands, and other unsupported escape sequences. It doesn't reconstruct output from applications
+that redraw the screen or overwrite progress lines.
 
 The output follows `--color`. When stdout is a pipe, automatic color selection removes styling. Use
 `--color truecolor` to retain styling in a downstream pipe, or `--plain` to normalize the text
-without styles. `--sgr` can't be combined with `--raw`, `--language`, `--manual`, `--list`, or
-`--extract`.
+without styles or hyperlinks. `--color plain` also removes both. Styled print output retains
+validated links, including when you select a reduced color palette. `--sgr` can't be combined with
+`--raw`, `--language`, `--manual`, `--list`, or `--extract`.

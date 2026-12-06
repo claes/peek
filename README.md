@@ -117,9 +117,9 @@ peek server.pem                     # certificate — subject, validity, SANs, f
 
 The file types are only half the tool. The same binary also runs **operations** on those files.
 
-In the interactive viewer, press `P` to convert a document to Markdown, HTML, text, or PDF with
-embedded Weavon. The result joins the Tab cycle as **Transformed**, with the destination's normal
-viewing controls. Conversion is experimental and leaves the source untouched. See
+In the interactive viewer, press `P` to convert a document to Markdown, HTML, text, Terminal, or PDF
+with embedded Weavon. The result joins the Tab cycle as **Transformed**, with the destination's
+normal viewing controls. Conversion is experimental and leaves the source untouched. See
 [Transforming documents](manual/src/viewer/transformation.md).
 
 ### Inspect metadata
@@ -178,12 +178,13 @@ echo '{"a":1}' | peek               # stdin auto-detected
 
 ### Styled command output
 
-Use `--sgr` to interpret ANSI escape codes for text colors and styles supplied by another command:
+Use `--sgr` to interpret ANSI escape codes for text colors, styles, and OSC 8 hyperlinks supplied by
+another command:
 
 ```sh
 MANPAGER='peek --sgr' man man
 git -c color.ui=always diff | peek --sgr
-ls --color=always | peek --sgr
+ls --color=always --hyperlink=always | peek --sgr
 ```
 
 The listing example uses GNU `ls`. Commands often turn off colors when piped, so enable them

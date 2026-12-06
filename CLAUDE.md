@@ -53,7 +53,7 @@ crates/
                     content-sniff (detect.rs) + mime + transparent decompress-redetect. One
                     types/<type>.rs per type. Depends on peek-io only — NOT readers.
   peek-theme/       theming leaf. PeekTheme roles + paint; PeekThemeName + embedded .tmTheme
-                    (themes/); StyleMode + SGR encode/tokenize + ActiveStyle; input_style validates
+                    (themes/); StyleMode + SGR/OSC 8 encode/tokenize + ActiveStyle; hyperlink validates targets; input_style validates
                     incoming text attributes/colors; ThemeManager.
                     Depends on nothing in-tree. Named `peek_theme` everywhere.
   peek-foundation/  reader/viewer toolkit + info base. Above theme/io/detect, below peek-types;
@@ -65,7 +65,7 @@ crates/
                     ListSource — TreeListSource for TOCs, directory listing); table/ (TableMode +
                     RowsTableMode via RowSource); ui/ (Action/ScreenBuffer [Ratatui output]/screen_text [SGR adapter]/
                     screen_graphics [ratatui-image cache + cleanup]/screen_sync [guarded frame updates]/Prompt/styled/status/
-                    term); sgr_input (validated SGR text + legacy overstrikes); profile (opt-in debug pipeline timings); image_render (ImageConfig/ImageMode/BitmapFrame/GraphicsCapabilities/zoom/scroll/ZoomPanState); paged
+                    term); sgr_input (validated SGR text + OSC 8 links + legacy overstrikes); profile (opt-in debug pipeline timings); image_render (ImageConfig/ImageMode/BitmapFrame/GraphicsCapabilities/zoom/scroll/ZoomPanState); paged
                     (PagedImageMode<R>); search; wrap_scroll; cell_size; highlight; logo_anim.
                     NB: compose_modes/ViewerState/event loop are NOT here — bin's session layer.
     info/           FileInfo + InfoExtras trait + Extras; render/ (trait dispatch, themed) + json

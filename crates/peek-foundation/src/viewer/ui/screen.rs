@@ -29,12 +29,13 @@ struct CachedRow {
     source: String,
     line: Line<'static>,
     cols: usize,
+    links: Vec<screen_text::LinkRange>,
 }
 
 impl CachedRow {
     fn update(&mut self, source: &str, cols: usize) {
         if self.source != source || self.cols != cols {
-            self.line = screen_text::line(&super::truncate_ansi(source, cols));
+            (self.line, self.links) = screen_text::linked_line(&super::truncate_ansi(source, cols));
             self.cols = cols;
             self.source.clear();
             self.source.push_str(source);
@@ -108,8 +109,15 @@ impl ScreenBuffer {
                     terminal.clear()?;
                 }
                 let encoded = self.graphics.encoded.as_ref();
-                terminal
-                    .draw(|frame| render_frame(frame, &self.lines, &self.status.line, encoded))?;
+                let result = terminal
+                    .draw(|frame| render_frame(frame, &self.lines, &self.status.line, encoded));
+                let cleanup = if self.lines.iter().any(|row| !row.links.is_empty()) {
+                    std::io::Write::write_all(out, peek_theme::hyperlink::CLOSE_LINK.as_bytes())
+                } else {
+                    Ok(())
+                };
+                result?;
+                cleanup?;
                 self.graphics.finish_frame(out)?;
                 Ok(())
             })?;
@@ -145,6 +153,86 @@ fn render_frame(
     }
     if area.height > 0 {
         frame.render_widget(status, Rect::new(area.x, area.bottom() - 1, area.width, 1));
+    }
+    let graphics_rect = encoded.map(|encoded| {
+        Rect::new(
+            area.x,
+            area.y,
+            encoded.frame.cols.min(area.width),
+            encoded.frame.rows.min(rows),
+        )
+    });
+    decorate_links(
+        frame.buffer_mut(),
+        lines,
+        area,
+        graphics_rect,
+        8 * 1024 * 1024,
+    );
+}
+
+/// Encode only leading grapheme cells. ForcedWidth keeps control bytes out of
+/// Ratatui's diff geometry; each cell closes its link before the backend moves.
+fn decorate_links(
+    buffer: &mut ratatui::buffer::Buffer,
+    lines: &[CachedRow],
+    area: Rect,
+    graphics: Option<Rect>,
+    mut budget: usize,
+) {
+    use std::num::NonZeroU16;
+
+    use peek_theme::hyperlink::CLOSE_LINK;
+    use ratatui::buffer::CellDiffOption;
+
+    for (row, cached) in lines
+        .iter()
+        .take(area.height.saturating_sub(1) as usize)
+        .enumerate()
+    {
+        if cached.links.is_empty() {
+            continue;
+        }
+        let y = area.y + row as u16;
+        let mut ranges = cached.links.iter().peekable();
+        let mut x = 0usize;
+        while x < area.width as usize {
+            let pos = (area.x + x as u16, y);
+            if let Some(rect) = graphics
+                && rect.contains(pos.into())
+            {
+                x = (rect.right() - area.x) as usize;
+                continue;
+            }
+            while ranges.peek().is_some_and(|r| r.end <= x) {
+                ranges.next();
+            }
+            let Some(range) = ranges.peek() else {
+                break;
+            };
+            let cell = &mut buffer[pos];
+            let width = unicode_width::UnicodeWidthStr::width(cell.symbol()).max(1);
+            if range.start <= x
+                && x < range.end
+                && x + width <= range.end
+                && x + width <= area.width as usize
+            {
+                let cost = range.link.encoded_len() + cell.symbol().len() + CLOSE_LINK.len();
+                if cost > budget {
+                    return;
+                }
+                budget -= cost;
+                let mut symbol = String::with_capacity(cost);
+                range.link.write_open(&mut symbol);
+                symbol.push_str(cell.symbol());
+                symbol.push_str(CLOSE_LINK);
+                cell.set_symbol(&symbol);
+                if let Some(width) = NonZeroU16::new(width as u16) {
+                    cell.set_diff_option(CellDiffOption::ForcedWidth(width));
+                }
+            }
+            x += width;
+        }
     }
 }
 
@@ -262,5 +350,134 @@ mod tests {
             // Unit tests must not send deletion commands to their stdout.
             graphics.encoded = None;
         }
+    }
+
+    fn linked_row(uri: &str, label: &str) -> CachedRow {
+        let mut text = String::new();
+        peek_theme::hyperlink::Hyperlink::new(uri, "same-id")
+            .unwrap()
+            .write_open(&mut text);
+        text.push_str(label);
+        text.push_str(peek_theme::hyperlink::CLOSE_LINK);
+        let mut row = CachedRow::default();
+        row.update(&text, 20);
+        row
+    }
+
+    #[test]
+    fn hyperlink_cells_diff_on_uri_change_and_clear_on_removal() {
+        let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
+        let row = linked_row("https://first", "界e\u{301}👩‍💻 ");
+        assert_eq!(row.line.width(), 6);
+        terminal
+            .draw(|f| render_frame(f, &[row], &Line::from("status"), None))
+            .unwrap();
+        let first = terminal.backend().buffer().clone();
+        assert!(first[(0, 0)].symbol().contains("https://first"));
+        assert_eq!(
+            first[(0, 0)].diff_option,
+            ratatui::buffer::CellDiffOption::ForcedWidth(std::num::NonZeroU16::new(2).unwrap())
+        );
+        assert_eq!(first[(1, 0)].symbol(), " ");
+        assert!(first[(2, 0)].symbol().contains("e\u{301}"));
+        assert!(first[(3, 0)].symbol().contains("👩‍💻"));
+        assert!(first[(5, 0)].symbol().contains("https://first"));
+        assert_eq!(first[(6, 0)].symbol(), " ");
+        assert_eq!(first[(0, 2)].symbol(), "s");
+        let row = linked_row("https://second", "界e\u{301}👩‍💻 ");
+        terminal
+            .draw(|f| render_frame(f, &[row], &Line::from("status"), None))
+            .unwrap();
+        let changed = terminal.backend().buffer().clone();
+        assert!(!first.diff(&changed).is_empty());
+        assert!(changed[(0, 0)].symbol().contains("https://second"));
+        let mut plain = CachedRow::default();
+        plain.update("x", 12);
+        terminal
+            .draw(|f| render_frame(f, &[plain], &Line::from("status"), None))
+            .unwrap();
+        let clear = terminal.backend().buffer();
+        assert_eq!(clear[(0, 0)].symbol(), "x");
+        assert_eq!(clear[(1, 0)].symbol(), " ");
+        assert!(
+            clear
+                .content
+                .iter()
+                .all(|c| !c.symbol().contains("\x1b]8;"))
+        );
+    }
+
+    #[test]
+    fn hyperlink_budget_and_graphics_rectangle_exclude_other_cells() {
+        let area = Rect::new(0, 0, 6, 3);
+        let rows = [
+            linked_row("file:///tmp/x", "abcdef"),
+            linked_row("https://x", "abcdef"),
+        ];
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        for (y, row) in rows.iter().enumerate() {
+            buffer.set_line(0, y as u16, &row.line, 6);
+        }
+        buffer[(0, 0)].set_symbol(&"image-protocol".repeat(100));
+        let normal = buffer.clone();
+        decorate_links(&mut buffer, &rows, area, Some(Rect::new(0, 0, 2, 1)), 1024);
+        assert_eq!(buffer[(0, 0)].symbol(), normal[(0, 0)].symbol());
+        assert_eq!(buffer[(1, 0)].symbol(), "b");
+        assert!(buffer[(2, 0)].symbol().contains("file:///tmp/x"));
+        assert!(buffer[(0, 1)].symbol().contains("https://x"));
+        let mut normal = normal;
+        normal[(0, 0)].set_symbol("a");
+        let mut limited = normal.clone();
+        let one = rows[0].links[0].link.encoded_len() + 1 + peek_theme::hyperlink::CLOSE_LINK.len();
+        decorate_links(&mut limited, &rows, area, None, one);
+        assert!(limited[(0, 0)].symbol().contains("\x1b]8;"));
+        assert_eq!(limited[(1, 0)].symbol(), "b");
+        let mut none = normal.clone();
+        decorate_links(&mut none, &rows, area, None, 0);
+        assert_eq!(normal, none);
+        assert!(!limited.diff(&none).is_empty());
+    }
+
+    #[test]
+    fn captured_crossterm_output_closes_each_link_and_keeps_native_cursor_geometry() {
+        use ratatui::{TerminalOptions, Viewport};
+        #[derive(Clone, Default)]
+        struct Capture(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let captured = Capture::default();
+        let backend = CrosstermBackend::new(captured.clone());
+        let mut terminal = Terminal::with_options(
+            backend,
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, 10, 2)),
+            },
+        )
+        .unwrap();
+        terminal
+            .draw(|f| {
+                render_frame(
+                    f,
+                    &[linked_row("https://example.test/", "界ab")],
+                    &Line::from("status"),
+                    None,
+                )
+            })
+            .unwrap();
+        let bytes = captured.0.borrow();
+        let output = String::from_utf8_lossy(&bytes);
+        assert!(
+            output.contains("https://example.test/\x1b\\界\x1b]8;;\x1b\\"),
+            "{output:?}"
+        );
+        assert_eq!(output.matches("\x1b]8;id=").count(), 3);
+        assert_eq!(output.matches(peek_theme::hyperlink::CLOSE_LINK).count(), 3);
     }
 }

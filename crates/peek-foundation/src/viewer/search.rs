@@ -931,4 +931,21 @@ mod tests {
         assert!(win[0].contains("hit") && win[0].len() > "yes hit".len());
         assert_eq!(win[1], "nope");
     }
+    #[test]
+    fn search_recoloring_preserves_adjacent_link_targets() {
+        let theme = make_peek_theme(PeekThemeName::IdeaDark, StyleMode::TrueColor);
+        let mut a = String::new();
+        let mut b = String::new();
+        peek_theme::hyperlink::Hyperlink::new("https://first", "a")
+            .unwrap()
+            .write_open(&mut a);
+        peek_theme::hyperlink::Hyperlink::new("file:///tmp/second", "b")
+            .unwrap()
+            .write_open(&mut b);
+        let text = format!("{a}ab\x1b[0m{b}cd{}", peek_theme::hyperlink::CLOSE_LINK);
+        let result = overlay_matches(&text, std::slice::from_ref(&(1..3)), Some(0), &theme);
+        assert_eq!(peek_theme::strip_ansi(&result), "abcd");
+        assert!(result.contains(&a) && result.contains(&b));
+        assert!(result.contains(peek_theme::hyperlink::CLOSE_LINK));
+    }
 }

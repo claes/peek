@@ -7,14 +7,30 @@ use peek_theme::{
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub(super) fn line(input: &str) -> Line<'static> {
+#[derive(Clone)]
+pub(super) struct LinkRange {
+    pub start: usize,
+    pub end: usize,
+    pub link: peek_theme::hyperlink::Hyperlink,
+}
+
+#[cfg(test)]
+fn line(input: &str) -> Line<'static> {
+    linked_line(input).0
+}
+
+pub(super) fn linked_line(input: &str) -> (Line<'static>, Vec<LinkRange>) {
     let expanded = super::expand_tabs(input);
-    let mut spans = Vec::new();
+    let mut visible = String::new();
+    let mut runs = Vec::new();
     let mut active = ActiveStyle::default();
     let mut style = Style::default();
     for token in scan(&expanded) {
         match token {
-            Sgr::Text(text) => spans.push(Span::styled(text.to_owned(), style)),
+            Sgr::Text(text) => {
+                runs.push((visible.len(), style, active.link.clone()));
+                visible.push_str(text);
+            }
             Sgr::Esc(escape) => {
                 active.observe(escape);
                 match classify(escape) {
@@ -31,7 +47,41 @@ pub(super) fn line(input: &str) -> Line<'static> {
             }
         }
     }
-    Line::from(spans)
+    // Build spans on visible grapheme boundaries, even when a style or OSC
+    // transition occurs between a base character and its combining marks.
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut links: Vec<LinkRange> = Vec::new();
+    let mut run = 0;
+    let mut col = 0;
+    for (offset, glyph) in visible.grapheme_indices(true) {
+        while run + 1 < runs.len() && runs[run + 1].0 <= offset {
+            run += 1;
+        }
+        let (_, style, link) = &runs[run];
+        let width = unicode_width::UnicodeWidthStr::width(glyph);
+        if width == 0 {
+            continue;
+        }
+        if let Some(last) = spans.last_mut().filter(|span| span.style == *style) {
+            last.content.to_mut().push_str(glyph);
+        } else {
+            spans.push(Span::styled(glyph.to_owned(), *style));
+        }
+        if let Some(link) = link {
+            if let Some(last) = links.last_mut().filter(|r| r.end == col && r.link == *link) {
+                last.end += width;
+            } else {
+                links.push(LinkRange {
+                    start: col,
+                    end: col + width,
+                    link: link.clone(),
+                });
+            }
+        }
+        col += width;
+    }
+    (Line::from(spans), links)
 }
 
 fn color(escape: &str) -> Option<Color> {
@@ -167,5 +217,20 @@ mod tests {
         assert_eq!(text.spans[2].style.fg, None);
         assert!(text.spans[2].style.sub_modifier.contains(Modifier::BOLD));
         assert_eq!(text.spans.last().expect("text").content, "    Z");
+    }
+    #[test]
+    fn link_transitions_inside_graphemes_keep_the_base_target() {
+        let mut open = String::new();
+        peek_theme::hyperlink::Hyperlink::new("https://base", "id")
+            .unwrap()
+            .write_open(&mut open);
+        let (text, links) = linked_line(&format!(
+            "{open}e{}\u{301}👩\x1b[0m‍💻",
+            peek_theme::hyperlink::CLOSE_LINK
+        ));
+        assert_eq!(text.width(), 3);
+        assert_eq!(text.spans[0].content, "e\u{301}👩‍💻");
+        assert_eq!(links.len(), 1);
+        assert_eq!((links[0].start, links[0].end), (0, 1));
     }
 }

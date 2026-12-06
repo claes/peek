@@ -90,7 +90,7 @@ fn gnu_ls_colored_listing_keeps_names_and_styles() {
     std::fs::create_dir(fixture.path().join("directory")).unwrap();
     std::fs::write(fixture.path().join("plain.txt"), "").unwrap();
     let output = Command::new("ls")
-        .args(["--color=always", "-1"])
+        .args(["--color=always", "--hyperlink=always", "-1"])
         .env("LS_COLORS", "di=01;34:fi=0:*.txt=32")
         .arg(fixture.path())
         .output()
@@ -99,8 +99,51 @@ fn gnu_ls_colored_listing_keeps_names_and_styles() {
     assert!(output.stdout.contains(&0x1b));
     let styled = String::from_utf8(peek(&output.stdout, &["--color", "truecolor"]).stdout).unwrap();
     assert!(styled.contains("\x1b[1m") && styled.contains("\x1b[34m"));
+    assert!(styled.contains("\x1b]8;id=peek-") && styled.contains("file://"));
     assert_eq!(
         peek(&output.stdout, &["--plain"]).stdout,
         b"directory\nplain.txt\n"
+    );
+}
+
+#[test]
+fn links_print_in_all_styled_palettes_and_disappear_in_plain_output() {
+    let input =
+        b"\x1b]8;id=source;https://example.test/a;b\x07\x1b[1;31mlink\nnext\x1b]8;;\x1b\\\n";
+    for palette in ["truecolor", "256", "16", "grayscale"] {
+        let output = peek(input, &["--color", palette]);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.matches("\x1b]8;id=peek-").count(), 2);
+        assert_eq!(text.matches("https://example.test/a;b").count(), 2);
+        assert_eq!(text.matches("\x1b]8;;\x1b\\").count(), 2);
+        assert!(text.ends_with('\n'));
+    }
+    for args in [vec!["--plain"], vec!["--color", "plain"], vec![]] {
+        assert_eq!(peek(input, &args).stdout, b"link\nnext\n");
+    }
+}
+
+#[test]
+fn git_formatted_hyperlinks_keep_commit_labels_and_targets() {
+    let output = Command::new("git")
+        .args([
+            "--no-pager",
+            "log",
+            "-1",
+            "--format=%x1b]8;;https://example.test/commit/%H%x1b\\%h%x1b]8;;%x1b\\",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let styled = String::from_utf8(peek(&output.stdout, &["--color", "truecolor"]).stdout).unwrap();
+    assert!(styled.contains("https://example.test/commit/"));
+    let plain = peek(&output.stdout, &["--plain"]);
+    assert!(!plain.stdout.contains(&0x1b));
+    assert!(
+        String::from_utf8(plain.stdout)
+            .unwrap()
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_hexdigit())
     );
 }

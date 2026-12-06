@@ -128,6 +128,7 @@ mod tests {
             plain: true,
             raw: false,
             sgr: false,
+            soft_wrap: true,
             line_numbers: false,
             no_svg_anim: false,
             language: None,

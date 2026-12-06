@@ -18,6 +18,14 @@ use peek_io::InputSource;
 use peek_theme::{PeekTheme, PeekThemeName, ThemeManager};
 use peek_types::types;
 
+/// Select startup behavior without leaking source flags into a generated view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposeIntent {
+    Ordinary,
+    GeneratedNative,
+    GeneratedTerminal,
+}
+
 /// File-type-aware mode-stack builder. Holds the shared `ThemeManager`
 /// plus the CLI-driven options every mode in the stack needs to consume
 /// (plain mode, current theme, image config). Used by both the
@@ -202,16 +210,24 @@ impl Registry {
         Ok(modes)
     }
 
-    /// Compose an explicitly requested conversion without source-first startup flags.
-    pub fn compose_transformed(
+    /// Select startup options for ordinary input or an explicit generated view.
+    pub(crate) fn compose_with_intent(
         &self,
         source: &InputSource,
         detected: &Detected,
+        intent: ComposeIntent,
     ) -> Result<Vec<Box<dyn Mode>>> {
+        if intent == ComposeIntent::Ordinary {
+            return self.compose_modes(source, detected);
+        }
         let mut opts = self.opts.clone();
         opts.raw = false;
         opts.plain = false;
-        opts.sgr = false;
+        opts.sgr = intent == ComposeIntent::GeneratedTerminal;
+        if opts.sgr {
+            opts.line_numbers = false;
+            opts.soft_wrap = false;
+        }
         Self {
             theme_manager: Rc::clone(&self.theme_manager),
             theme_name: self.theme_name,

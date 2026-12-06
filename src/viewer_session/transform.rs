@@ -95,7 +95,12 @@ impl ViewerState {
 
     fn choose_transform_target(&mut self, from: String, invalid: bool) {
         let pdf_available = pdf::package::available();
-        let mut choices = vec!["Markdown".into(), "HTML".into(), "Text".into()];
+        let mut choices = vec![
+            "Markdown".into(),
+            "HTML".into(),
+            "Text".into(),
+            "Terminal".into(),
+        ];
         if pdf_available {
             choices.push("PDF".into());
         }
@@ -132,12 +137,13 @@ impl ViewerState {
         let cancel = CancelToken::new();
         let worker_cancel = cancel.clone();
         let worker_from = from.clone();
+        let columns = terminal_cols().max(1);
         let (sender, receiver) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
             .name("document-transform".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(|| {
-                    transform::convert(&source, &worker_from, target, worker_cancel)
+                    transform::convert(&source, &worker_from, target, worker_cancel, columns)
                 })
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("conversion failed inside Weavon")));
                 let _ = sender.send(result);
@@ -217,8 +223,11 @@ impl ViewerState {
         target: Target,
     ) -> Result<()> {
         let size = converted.bytes.len();
+        let width_note = converted
+            .columns
+            .map_or(String::new(), |n| format!("; layout at {n} columns"));
         let source = InputSource::memory(converted.bytes, converted.name);
-        let detected = if target == Target::Text {
+        let detected = if matches!(target, Target::Text | Target::Terminal) {
             peek_detect::Detected {
                 file_type: peek_detect::FileType::SourceCode { syntax: None },
                 magic_mime: None,
@@ -227,12 +236,17 @@ impl ViewerState {
         } else {
             peek_detect::detect(&source)?
         };
-        let wanted = if target == Target::Text {
+        let wanted = if matches!(target, Target::Text | Target::Terminal) {
             ModeId::Content
         } else {
             ModeId::Rendered
         };
-        let inner = (self.mode_builder)(&source, &detected, true)?
+        let intent = if target == Target::Terminal {
+            crate::compose::ComposeIntent::GeneratedTerminal
+        } else {
+            crate::compose::ComposeIntent::GeneratedNative
+        };
+        let inner = (self.mode_builder)(&source, &detected, intent)?
             .into_iter()
             .find(|mode| mode.id() == wanted)
             .context("converted document has no native display mode")?;
@@ -294,7 +308,7 @@ impl ViewerState {
         );
         if let Some(i) = frame.mode_index(ModeId::Info) {
             frame.modes[i] = Box::new(InfoMode::with_notes(vec![format!(
-                "Transformation: {from} → {}, {size} bytes; temporary view",
+                "Transformation: {from} → {}, {size} bytes; temporary view{width_note}",
                 target.label()
             )]));
             frame.views[i] = None;

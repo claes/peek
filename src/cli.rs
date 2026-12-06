@@ -51,7 +51,7 @@ pub struct Args {
     #[arg(short, long)]
     pub raw: bool,
 
-    /// Interpret ANSI text styles (SGR) and legacy backspace overstrikes
+    /// Interpret ANSI SGR styles, OSC 8 hyperlinks, and legacy backspace overstrikes
     #[arg(long, conflicts_with_all = ["raw", "language", "manual", "list", "extract"])]
     pub sgr: bool,
 
@@ -280,6 +280,7 @@ impl Args {
             plain: self.plain,
             raw: self.raw,
             sgr: self.sgr,
+            soft_wrap: true,
             line_numbers: self.line_numbers,
             no_svg_anim: self.no_svg_anim,
             language: self.language.clone(),

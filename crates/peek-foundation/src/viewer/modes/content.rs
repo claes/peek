@@ -101,6 +101,8 @@ pub struct ContentModeConfig {
     pub start_pretty: bool,
     /// Start with the line-number gutter visible.
     pub line_numbers: bool,
+    /// Preserve writer layout when false; ordinary text starts wrapped.
+    pub initial_wrap: bool,
 }
 
 impl Default for ContentModeConfig {
@@ -111,6 +113,7 @@ impl Default for ContentModeConfig {
             pretty: None,
             start_pretty: false,
             line_numbers: false,
+            initial_wrap: true,
         }
     }
 }
@@ -192,7 +195,7 @@ impl ContentMode {
             theme_manager,
             gutter: Gutter::new(cfg.line_numbers),
             label: cfg.label,
-            wrap: WrapScroll::new(true),
+            wrap: WrapScroll::new(cfg.initial_wrap),
             cached_cols: 0,
             cached_rows: 0,
             search: None,
