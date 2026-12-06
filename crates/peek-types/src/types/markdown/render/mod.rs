@@ -228,6 +228,79 @@ mod tests {
     }
 
     #[test]
+    fn inline_code_preserves_parser_normalized_whitespace() {
+        // Fixture sections 5, 11, 14, and 28; CommonMark 0.31.2 code spans.
+        let cases = [
+            ("`a  b`", "a  b"),
+            ("`   `", "   "),
+            ("` a  b `", "a  b"),
+            ("`  a  `", " a "),
+            ("`a\nb`", "a b"),
+            ("`a\tb`", "a   b"),
+            ("`*a* [b] &amp;`", "*a* [b] &amp;"),
+            ("before `a  b` after", "before a  b after"),
+            ("before `   ` after", "before     after"),
+            ("pre`a  b`post", "prea  bpost"),
+            ("` a ` ` b `", "a b"),
+            ("ordinary  prose", "ordinary prose"),
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for (input, expected) in cases {
+                let out = render(
+                    input,
+                    80,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap()
+                .join("\n");
+                assert_eq!(strip_ansi(&out), expected, "{input:?}, {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn inline_code_whitespace_survives_headers_tables_and_wrapping() {
+        // Fixture sections 13, 14, 20, and 28.
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for width in [20, 80] {
+                let render_case = |md: &str| {
+                    render(
+                        md,
+                        width,
+                        tm.peek_theme(),
+                        mode,
+                        &tm,
+                        PeekThemeName::default(),
+                    )
+                    .unwrap()
+                };
+                assert_eq!(strip_ansi(&render_case("# `a  b`\n")[0]), "a  b");
+                let table = render_case("| code |\n| --- |\n| `a  b` |\n").join("\n");
+                assert!(strip_ansi(&table).contains("a  b"), "{table:?}");
+                for code in [
+                    "alpha  beta    gamma delta epsilon  zeta".to_string(),
+                    " ".repeat(65),
+                    "你好  café e\u{301}  κόσμε words repeated  tail".to_string(),
+                ] {
+                    let rows = render_case(&format!("`{code}`\n"));
+                    let text: String = rows.iter().map(|row| strip_ansi(row)).collect();
+                    assert_eq!(text, code, "{rows:?}");
+                    assert!(
+                        rows.iter()
+                            .all(|row| peek_theme::display_width(row) <= width),
+                        "{rows:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn line_endings_render_equivalently() {
         // Fixture sections 6, 7, 15, and 21, plus both frontmatter formats.
         let cases = [

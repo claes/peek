@@ -14,12 +14,13 @@ use peek_theme::{Attr, PeekTheme, PeekThemeName, StyleMode, ThemeManager, displa
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
 use super::table;
-use super::wrap::wrap_with_prefix;
+use super::wrap::{InlineText, wrap_with_prefix};
 use crate::viewer::highlight_lines;
+use crate::viewer::ui::expand_tabs;
 
 pub(super) struct Walker<'a> {
     out: Vec<String>,
-    pending: String,
+    pending: InlineText,
     width: usize,
     theme: &'a PeekTheme,
     style_mode: StyleMode,
@@ -119,7 +120,7 @@ impl<'a> Walker<'a> {
     ) -> Self {
         Self {
             out: Vec::new(),
-            pending: String::new(),
+            pending: InlineText::default(),
             width,
             theme,
             style_mode,
@@ -235,7 +236,7 @@ impl<'a> Walker<'a> {
             Event::End(TagEnd::TableCell) => {
                 if let Some(t) = &mut self.table {
                     let cell = std::mem::take(&mut self.pending);
-                    t.current_row.push(cell);
+                    t.current_row.push(cell.text);
                     t.in_cell = false;
                     self.leaf = None;
                 }
@@ -317,7 +318,9 @@ impl<'a> Walker<'a> {
                 // events, not Code.
                 self.ensure_leaf_for_inline();
                 if self.leaf.is_some() {
-                    self.pending.push_str(&self.theme.paint_code_inline(&code));
+                    let code = expand_tabs(&code);
+                    self.pending
+                        .push_literal(&self.theme.paint_code_inline(&code));
                 }
             }
             Event::SoftBreak if self.leaf.is_some() => {
@@ -353,12 +356,12 @@ impl<'a> Walker<'a> {
         match &leaf {
             Leaf::Paragraph => self.emit_lines(&body),
             Leaf::Heading(level) => {
-                self.emit_lines(&style_heading(&body, *level, self.theme));
+                self.emit_lines(&style_heading(body, *level, self.theme));
                 if matches!(level, HeadingLevel::H1 | HeadingLevel::H2) {
                     self.emit_heading_underline(*level);
                 }
             }
-            Leaf::CodeBlock { lang } => self.emit_code_block(&body, lang),
+            Leaf::CodeBlock { lang } => self.emit_code_block(&body.text, lang),
         }
     }
 
@@ -653,7 +656,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn emit_lines(&mut self, body: &str) {
+    fn emit_lines(&mut self, body: &InlineText) {
         if body.is_empty() && self.containers.is_empty() {
             return;
         }
@@ -709,9 +712,11 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn style_heading(text: &str, level: HeadingLevel, theme: &PeekTheme) -> String {
+fn style_heading(mut text: InlineText, level: HeadingLevel, theme: &PeekTheme) -> InlineText {
     let _ = level;
-    theme.paint_heading(text)
+    text.prepend(&theme.style_mode.fg_seq(theme.heading));
+    text.push_str(theme.style_mode.reset());
+    text
 }
 
 fn blockquote_rail(theme: &PeekTheme) -> String {
@@ -721,7 +726,7 @@ fn blockquote_rail(theme: &PeekTheme) -> String {
 /// Wrap a body with separate first-line + continuation prefixes. Built
 /// on the shared `wrap_with_prefix` — the first chunk gets the leading
 /// prefix, every later chunk gets the continuation form.
-fn wrap_with_prefix_split(first: &str, cont: &str, body: &str, width: usize) -> Vec<String> {
+fn wrap_with_prefix_split(first: &str, cont: &str, body: &InlineText, width: usize) -> Vec<String> {
     // Wrap once at the continuation width (the conservative budget),
     // then swap the first row's prefix back to the leading form. This
     // keeps the math simple at the cost of a slightly narrower first
