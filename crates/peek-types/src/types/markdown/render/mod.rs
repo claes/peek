@@ -13,6 +13,7 @@ mod table;
 mod walker;
 mod wrap;
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use anyhow::Result;
@@ -37,10 +38,11 @@ pub fn render(
     theme_manager: &Rc<ThemeManager>,
     theme_name: PeekThemeName,
 ) -> Result<Vec<String>> {
+    let text = normalize_input(text);
     // The walker paints text spans straight from the source, so strip
     // terminal-control sequences here — before parsing — or a hostile `.md`
     // / `.ipynb` could drive the terminal from its rendered view.
-    let text = sanitize_terminal_controls(text);
+    let text = sanitize_terminal_controls(&text);
     let (frontmatter, body) = split_frontmatter(&text);
     let parser = Parser::new_ext(body, gfm_options());
     let mut w = walker::Walker::new(width.max(20), theme, style_mode, theme_manager, theme_name);
@@ -51,6 +53,27 @@ pub fn render(
         w.event(ev);
     }
     Ok(w.finish())
+}
+
+/// Normalize Markdown line endings before frontmatter detection and parsing.
+/// Borrow the common LF-only input to avoid copying whole documents.
+fn normalize_input(text: &str) -> Cow<'_, str> {
+    if !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    let mut normalized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            normalized.push('\n');
+        } else {
+            normalized.push(c);
+        }
+    }
+    Cow::Owned(normalized)
 }
 
 /// Recognise a YAML (`---`) or TOML (`+++`) frontmatter block at the
@@ -124,6 +147,34 @@ mod tests {
             lines.iter().any(|l| l.contains("hello world")),
             "expected paragraph text in output, got {lines:?}"
         );
+    }
+
+    #[test]
+    fn line_endings_render_equivalently() {
+        // Fixture sections 6, 7, 15, and 21, plus both frontmatter formats.
+        let cases = [
+            "first  \nsecond\nthird\\\nfourth\n",
+            "- first\n- second\n\n1. numbered\n2. next\n",
+            "before\n\n---\n\nafter\n",
+            "```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n",
+            "---\ntitle: example\n---\n# Heading\n\nbody\n",
+            "+++\ntitle = \"example\"\n+++\n# Heading\n\nbody\n",
+            "\u{feff}---\ntitle: example\n---\nbody\n",
+            "---\nunclosed frontmatter\n",
+        ];
+        for lf in cases {
+            for ending in ["\r\n", "\r"] {
+                let alternate = lf.replace('\n', ending);
+                assert_eq!(render_plain(&alternate), render_plain(lf), "{alternate:?}");
+                assert_eq!(
+                    render_styled(&alternate),
+                    render_styled(lf),
+                    "{alternate:?}"
+                );
+            }
+        }
+        assert_eq!(normalize_input("a\r\nb\rc\n"), "a\nb\nc\n");
+        assert!(matches!(normalize_input("plain\ntext"), Cow::Borrowed(_)));
     }
 
     #[test]
