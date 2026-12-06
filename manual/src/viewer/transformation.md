@@ -3,8 +3,8 @@
 Press `P` to try an experimental document conversion with embedded Weavon. This action works even
 when peek can only show a file as source or hex. It never changes the original file.
 
-1. Choose Markdown, HTML, Text, or PDF with Up/Down or Tab. You can also type a format name. No
-   destination is selected initially. The prompt shows the suggested source format.
+1. Choose Markdown, HTML, Text, Terminal, or PDF with Up/Down or Tab. You can also type a format
+   name. No destination is selected initially. The prompt shows the suggested source format.
 2. For unknown inputs, choose the source format first. Press Ctrl+R in the destination chooser to
    override a suggested source format.
 3. Press Enter to convert. Escape cancels the dialog or requests cancellation of a running
@@ -23,6 +23,28 @@ Press `P` again to choose a different conversion of the original document. A suc
 replaces the previous Transformed view. A failed or cancelled conversion leaves that view intact.
 The result stays in memory until it is replaced or the document closes. Nothing is saved unless you
 use an existing explicit save or extraction action. Lowercase `p` keeps its previous-item action.
+
+## Terminal output
+
+Choose **Terminal** to use Weavon's terminal formatting, including headings, styled code, lists,
+tables, footnotes, textual image placeholders, and limited Unicode math. You can also type `ansi` or
+`sgr` in the destination chooser. Peek validates the result with the same decoder as `--sgr`. It
+doesn't forward arbitrary escape codes.
+
+Conversion uses the terminal's available content width when you confirm the destination. Terminal
+starts without line numbers or extra soft wrapping, so Peek preserves Weavon's paragraph and table
+layout. Press `w` to toggle wrapping or `l` to toggle line numbers. Resizing changes the viewport.
+It doesn't rerun conversion. Press `P` again to generate a layout for the new width. Info records
+the width used for conversion.
+
+Terminal uses Weavon's terminal palette, rather than Peek's syntax theme. Images remain text
+placeholders, and math uses textual approximations. It doesn't provide PDF typesetting or graphical
+image output.
+
+OSC 8 hyperlinks stay clickable in terminals that support them. Use your terminal's link gesture,
+often a modified click. Peek doesn't open links itself. Unsupported terminals display the labels.
+See [Styled terminal text](../file-types/source-code.md#styled-terminal-text) for link validation
+and output limits.
 
 ## Source formats
 

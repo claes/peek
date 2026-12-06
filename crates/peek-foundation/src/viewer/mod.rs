@@ -51,6 +51,7 @@ pub struct ComposeOpts {
     pub plain: bool,
     pub raw: bool,
     pub sgr: bool,
+    pub soft_wrap: bool,
     pub line_numbers: bool,
     pub no_svg_anim: bool,
     pub language: Option<String>,
@@ -126,6 +127,7 @@ impl ComposeCtx {
                 pretty,
                 start_pretty,
                 line_numbers: args.line_numbers,
+                initial_wrap: args.soft_wrap,
             },
         )))
     }

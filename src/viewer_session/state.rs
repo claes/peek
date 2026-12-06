@@ -25,9 +25,10 @@ use super::prompt::PromptKind;
 /// Builds the mode stack for a freshly-pushed session. Captured at
 /// `ViewerState` construction so `descend` doesn't have to know about
 /// `Registry` / `Args`. The final argument requests a generated-document display
-/// without source-first startup flags.
-pub(crate) type ModeBuilder =
-    Box<dyn Fn(&InputSource, &Detected, bool) -> Result<Vec<Box<dyn Mode>>>>;
+/// without source-first startup flags, with a separate intent for styled terminal text.
+pub(crate) type ModeBuilder = Box<
+    dyn Fn(&InputSource, &Detected, crate::compose::ComposeIntent) -> Result<Vec<Box<dyn Mode>>>,
+>;
 
 pub(crate) struct ViewerState {
     /// Recursive-peek stack. Always non-empty while the viewer runs;

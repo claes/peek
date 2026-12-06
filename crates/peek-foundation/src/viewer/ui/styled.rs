@@ -7,8 +7,9 @@
 
 use std::borrow::Cow;
 
-use peek_theme::{ActiveStyle, RESET_ALL, Sgr, scan};
-use unicode_width::UnicodeWidthChar;
+use peek_theme::{ActiveStyle, Sgr, scan};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 /// Tab stop width, in columns. A TAB advances to the next multiple of this.
 /// 4, not the terminal default of 8 — finer indentation reads better for
@@ -41,14 +42,14 @@ pub fn expand_tabs(s: &str) -> Cow<'_, str> {
         match token {
             Sgr::Esc(esc) => out.push_str(esc),
             Sgr::Text(text) => {
-                for c in text.chars() {
-                    if c == '\t' {
+                for c in text.graphemes(true) {
+                    if c == "\t" {
                         let n = TAB_WIDTH - (col % TAB_WIDTH);
                         out.extend(std::iter::repeat_n(' ', n));
                         col += n;
                     } else {
-                        out.push(c);
-                        col += UnicodeWidthChar::width(c).unwrap_or(0);
+                        out.push_str(c);
+                        col += UnicodeWidthStr::width(c);
                     }
                 }
             }
@@ -67,8 +68,7 @@ pub fn strip_ansi_width(s: &str) -> usize {
             Sgr::Text(text) => Some(text),
             Sgr::Esc(_) => None,
         })
-        .flat_map(str::chars)
-        .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
+        .map(UnicodeWidthStr::width)
         .sum()
 }
 
@@ -103,22 +103,23 @@ pub fn wrap_styled(s: &str, width: usize) -> Vec<String> {
                 cur.push_str(esc);
             }
             Sgr::Text(text) => {
-                for c in text.chars() {
-                    let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+                for c in text.graphemes(true) {
+                    let cw = UnicodeWidthStr::width(c);
                     if cw > 0 && col + cw > width {
                         if !active.is_empty() {
-                            cur.push_str(RESET_ALL);
+                            active.close(&mut cur);
                         }
                         out.push(std::mem::take(&mut cur));
                         col = 0;
                         active.write(&mut cur);
                     }
-                    cur.push(c);
+                    cur.push_str(c);
                     col += cw;
                 }
             }
         }
     }
+    active.close_link(&mut cur);
     out.push(cur);
     out
 }
@@ -150,8 +151,8 @@ pub fn wrap_styled_words(s: &str, width: usize) -> Vec<String> {
         match token {
             Sgr::Esc(esc) => cur.push_str(esc),
             Sgr::Text(text) => {
-                for c in text.chars() {
-                    if c == ' ' {
+                for c in text.graphemes(true) {
+                    if c == " " {
                         if in_word {
                             words.push(Word {
                                 text: std::mem::take(&mut cur),
@@ -161,8 +162,8 @@ pub fn wrap_styled_words(s: &str, width: usize) -> Vec<String> {
                             in_word = false;
                         }
                     } else {
-                        cur.push(c);
-                        cur_w += UnicodeWidthChar::width(c).unwrap_or(0);
+                        cur.push_str(c);
+                        cur_w += UnicodeWidthStr::width(c);
                         in_word = true;
                     }
                 }
@@ -196,7 +197,7 @@ pub fn wrap_styled_words(s: &str, width: usize) -> Vec<String> {
 
         if !fits && line_has_text {
             if !active.is_empty() {
-                line.push_str(RESET_ALL);
+                active.close(&mut line);
             }
             out.push(std::mem::take(&mut line));
             col = 0;
@@ -230,6 +231,7 @@ pub fn wrap_styled_words(s: &str, width: usize) -> Vec<String> {
         }
     }
 
+    active.close_link(&mut line);
     out.push(line);
     out
 }
@@ -249,17 +251,17 @@ fn hard_split_into(
                 line.push_str(esc);
             }
             Sgr::Text(text) => {
-                for c in text.chars() {
-                    let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+                for c in text.graphemes(true) {
+                    let cw = UnicodeWidthStr::width(c);
                     if cw > 0 && *col + cw > width {
                         if !active.is_empty() {
-                            line.push_str(RESET_ALL);
+                            active.close(line);
                         }
                         out.push(std::mem::take(line));
                         *col = 0;
                         active.write(line);
                     }
-                    line.push(c);
+                    line.push_str(c);
                     *col += cw;
                 }
             }
@@ -281,8 +283,8 @@ pub fn count_wrap_segments(s: &str, width: usize) -> usize {
     let mut col = 0usize;
     for token in scan(s) {
         let Sgr::Text(text) = token else { continue };
-        for c in text.chars() {
-            let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+        for c in text.graphemes(true) {
+            let cw = UnicodeWidthStr::width(c);
             if cw > 0 && col + cw > width {
                 count += 1;
                 col = 0;
@@ -301,12 +303,12 @@ pub fn take_cols(s: &str, max_cols: usize) -> String {
     let s = expand_tabs(s);
     let mut out = String::with_capacity(s.len());
     let mut taken = 0usize;
-    for c in s.chars() {
-        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+    for c in s.graphemes(true) {
+        let cw = UnicodeWidthStr::width(c);
         if taken + cw > max_cols {
             break;
         }
-        out.push(c);
+        out.push_str(c);
         taken += cw;
     }
     out
@@ -342,10 +344,13 @@ pub fn slice_styled_h(s: &str, start_col: usize, max_cols: usize) -> String {
                 }
             }
             Sgr::Text(text) => {
-                for c in text.chars() {
-                    let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+                for c in text.graphemes(true) {
+                    let cw = UnicodeWidthStr::width(c);
                     if col < start_col {
                         col += cw;
+                        continue;
+                    }
+                    if !started && cw == 0 {
                         continue;
                     }
                     if !started {
@@ -355,7 +360,7 @@ pub fn slice_styled_h(s: &str, start_col: usize, max_cols: usize) -> String {
                     if cw > 0 && taken + cw > max_cols {
                         break 'outer;
                     }
-                    out.push(c);
+                    out.push_str(c);
                     taken += cw;
                     col += cw;
                 }
@@ -363,7 +368,7 @@ pub fn slice_styled_h(s: &str, start_col: usize, max_cols: usize) -> String {
         }
     }
     if started && !active.is_empty() {
-        out.push_str(RESET_ALL);
+        active.close(&mut out);
     }
     out
 }
@@ -376,28 +381,32 @@ pub fn slice_styled_h(s: &str, start_col: usize, max_cols: usize) -> String {
 /// for the final terminal write. Every escape up to the cut passes
 /// through raw, preserving the original encoding of colors and text
 /// attributes instead of synthesizing a replacement head style. No
-/// trailing reset is appended either: `ScreenBuffer::draw` brackets
-/// every row with its own style-mode-aware reset bytes, so adding one
-/// here would only pad the hot draw path.
+/// trailing font reset is added. An active hyperlink is closed because an
+/// SGR reset alone cannot close its output scope.
 pub fn truncate_ansi(s: &str, max_width: usize) -> String {
     let s = expand_tabs(s);
     let mut result = String::with_capacity(s.len());
     let mut width = 0;
+    let mut active = ActiveStyle::default();
     'outer: for token in scan(&s) {
         match token {
-            Sgr::Esc(esc) => result.push_str(esc),
+            Sgr::Esc(esc) => {
+                active.observe(esc);
+                result.push_str(esc);
+            }
             Sgr::Text(text) => {
-                for c in text.chars() {
-                    let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+                for c in text.graphemes(true) {
+                    let cw = UnicodeWidthStr::width(c);
                     if width + cw > max_width {
                         break 'outer;
                     }
-                    result.push(c);
+                    result.push_str(c);
                     width += cw;
                 }
             }
         }
     }
+    active.close_link(&mut result);
     result
 }
 
@@ -680,5 +689,39 @@ mod tests {
     fn strip_ansi_width_expands_tabs() {
         // Leading tab counts as 4 visible columns, not 0.
         assert_eq!(strip_ansi_width("\tx"), 5);
+    }
+
+    #[test]
+    fn hyperlink_fragments_close_reopen_and_ignore_uri_width() {
+        use peek_theme::hyperlink::{CLOSE_LINK, Hyperlink};
+        let mut open = String::new();
+        Hyperlink::new("https://example.test/a;b", "peek-id")
+            .unwrap()
+            .write_open(&mut open);
+        let text = format!("{open}abcdefghij{CLOSE_LINK}");
+        assert_eq!(strip_ansi_width(&text), 10);
+        for row in wrap_styled(&text, 3) {
+            assert!(row.starts_with(&open));
+            assert!(row.contains(CLOSE_LINK));
+            assert!(strip_ansi_width(&row) <= 3);
+        }
+        let cut = slice_styled_h(&text, 4, 3);
+        assert_eq!(peek_theme::strip_ansi(&cut), "efg");
+        assert!(cut.starts_with(&open) && cut.contains(CLOSE_LINK));
+        let cut = truncate_ansi(&text, 3);
+        assert_eq!(peek_theme::strip_ansi(&cut), "abc");
+        assert!(cut.ends_with(CLOSE_LINK));
+        for row in wrap_styled_words(&format!("{open}hello world{CLOSE_LINK}"), 6) {
+            assert!(row.starts_with(&open) && row.contains(CLOSE_LINK));
+        }
+    }
+    #[test]
+    fn joined_emoji_and_combining_marks_remain_whole_when_cut() {
+        let text = "👩‍💻e\u{301}界";
+        assert_eq!(strip_ansi_width(text), 5);
+        assert_eq!(wrap_styled(text, 2), ["👩‍💻", "e\u{301}", "界"]);
+        assert_eq!(slice_styled_h(text, 2, 1), "e\u{301}");
+        assert_eq!(truncate_ansi(text, 2), "👩‍💻");
+        assert_eq!(take_cols(text, 2), "👩‍💻");
     }
 }

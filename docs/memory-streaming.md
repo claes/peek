@@ -237,13 +237,13 @@ cache budget. Unsupported scene structures use the general renderer.
 
 ## Styled text checkpoints
 
-The `--sgr` view streams through `LineSource::open_transformed`. It retains at most 4097 small
-parser-state checkpoints, not a whole-document parse or a styled-line cache. Parser control-sequence
-buffers are capped at 128 bytes. A visible window or search scan decodes one logical line at a time.
-Legacy overstrike normalization needs a grapheme buffer for that line. As with ordinary line
-viewing, an exceptionally long logical line can require memory proportional to its length. Stdin
-still uses the existing in-memory input source. This feature adds no temporary files or whole-file
-copies.
+The `--sgr` view streams through `LineSource::open_transformed`. It retains at most 4097
+parser-state checkpoints within an 8 MiB state budget, without a whole-document parse or a
+styled-line cache. CSI parameter buffers are capped at 128 bytes, and OSC payloads at 16 KiB. A
+visible window or search scan decodes one logical line at a time. Legacy overstrike normalization
+needs a grapheme buffer for that line. As with ordinary line viewing, an exceptionally long logical
+line can require memory proportional to its length. Stdin still uses the existing in-memory input
+source. This feature adds no temporary files or whole-file copies.
 
 ## Interactive document conversion
 
@@ -257,3 +257,16 @@ The limits bound individual payloads rather than imposing a process memory sandb
 the 30-second deadline are cooperative. Only one conversion worker runs at a time, including while a
 cancelled worker finishes. Replacing a Transformed mode drops the old generated source and native
 caches. Closing its session frame releases them too.
+
+### Styled text hyperlinks
+
+The SGR input decoder collects at most 16 KiB per OSC payload, with 1 KiB parameters, 8 KiB
+canonical URI targets, and 128-byte input IDs. It discards oversized controls through their
+terminator. Decoder clones share immutable link strings, while conservative checkpoint accounting
+counts referenced bytes per snapshot. Each transformed LineSource retains at most 8 MiB of
+checkpoint state, keeps its initial state, and replays from retained checkpoints after eviction.
+Ordinary byte-offset indexing remains unchanged.
+
+Interactive hyperlinks repeat the target around each leading grapheme cell so `ratatui` can diff
+links accurately. Each frame has an 8 MiB encoding budget. Remaining cells retain their normal text
+and style without links. Print output doesn't repeat links per cell.

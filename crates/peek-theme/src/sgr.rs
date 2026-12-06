@@ -210,7 +210,7 @@ pub fn ansi256_to_rgb(idx: u8) -> (u8, u8, u8) {
 // --- escape-sequence scanning ----------------------------------------------
 
 /// One token of a styled string: a run of plain text, or a complete SGR
-/// escape sequence.
+/// escape sequence or canonical OSC 8 hyperlink transition.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sgr<'a> {
     Text(&'a str),
@@ -223,9 +223,9 @@ pub struct SgrScan<'a> {
     i: usize,
 }
 
-/// Split a styled string into [`Sgr`] tokens. An escape runs from
-/// `\x1b` up to and including the first ASCII letter (the SGR final
-/// byte); everything else is text. Never yields an empty token.
+/// Split internal styled strings into text, SGR, and canonical OSC 8 tokens.
+/// OSC strings end at ST; their URI bytes never contribute visible text.
+/// Input producers validate and regenerate controls before using this scanner.
 pub fn scan(s: &str) -> SgrScan<'_> {
     SgrScan { s, i: 0 }
 }
@@ -267,6 +267,12 @@ impl<'a> Iterator for SgrScan<'a> {
         }
         let start = self.i;
         if bytes[self.i] == 0x1b {
+            if self.s[start..].starts_with("\x1b]") {
+                self.i = self.s[start + 2..]
+                    .find("\x1b\\")
+                    .map_or(bytes.len(), |end| start + 2 + end + 2);
+                return Some(Sgr::Esc(&self.s[start..self.i]));
+            }
             self.i += 1;
             while self.i < bytes.len() && !bytes[self.i].is_ascii_alphabetic() {
                 self.i += 1;
@@ -305,6 +311,9 @@ pub enum SgrKind {
 /// `0`/`39`/`49` resets; an empty parameter list (`\x1b[m`) is a full
 /// reset.
 pub fn classify(esc: &str) -> SgrKind {
+    if !esc.starts_with("\x1b[") || !esc.ends_with('m') {
+        return SgrKind::Other;
+    }
     match lead_param(esc) {
         0 => SgrKind::ResetAll,
         39 => SgrKind::ResetFg,
@@ -321,7 +330,9 @@ fn lead_param(esc: &str) -> u32 {
         .unwrap_or(esc)
         .bytes()
         .take_while(u8::is_ascii_digit)
-        .fold(0u32, |acc, b| acc * 10 + (b - b'0') as u32)
+        .fold(0u32, |acc, b| {
+            acc.saturating_mul(10).saturating_add((b - b'0') as u32)
+        })
 }
 
 /// Color-escape encoding family. For callers that must emit *derived*
@@ -422,11 +433,16 @@ pub struct ActiveStyle {
     fg: String,
     bg: String,
     attrs: crate::InputStyle,
+    pub link: Option<crate::hyperlink::Hyperlink>,
 }
 
 impl ActiveStyle {
     /// Update from one complete escape sequence.
     pub fn observe(&mut self, esc: &str) {
+        if let Some(link) = crate::hyperlink::canonical(esc) {
+            self.link = link;
+            return;
+        }
         if let Some(body) = esc.strip_prefix("\x1b[").and_then(|s| s.strip_suffix('m')) {
             self.attrs.apply(body);
         }
@@ -451,7 +467,10 @@ impl ActiveStyle {
 
     /// True when no colors or supported text attributes are active.
     pub fn is_empty(&self) -> bool {
-        self.fg.is_empty() && self.bg.is_empty() && self.attrs.attributes_empty()
+        self.fg.is_empty()
+            && self.bg.is_empty()
+            && self.attrs.attributes_empty()
+            && self.link.is_none()
     }
 
     /// The active foreground escape, or `""` when none.
@@ -470,6 +489,25 @@ impl ActiveStyle {
             .write_attributes(buf, crate::StyleMode::TrueColor);
         buf.push_str(&self.fg);
         buf.push_str(&self.bg);
+        if let Some(link) = &self.link {
+            link.write_open(buf);
+        }
+    }
+
+    /// Close output scope without changing the state used to reopen a fragment.
+    pub fn close(&self, buf: &mut String) {
+        if self.link.is_some() {
+            buf.push_str(crate::hyperlink::CLOSE_LINK);
+        }
+        if !self.is_empty() {
+            buf.push_str(RESET_ALL);
+        }
+    }
+
+    pub fn close_link(&self, buf: &mut String) {
+        if self.link.is_some() {
+            buf.push_str(crate::hyperlink::CLOSE_LINK);
+        }
     }
 }
 
@@ -588,5 +626,28 @@ mod tests {
 
         a.observe("\x1b[0m"); // full reset
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn osc_tokens_do_not_reset_fonts_and_sgr_reset_does_not_close_links() {
+        let mut open = String::new();
+        crate::hyperlink::Hyperlink::new("https://x/long;uri", "id")
+            .unwrap()
+            .write_open(&mut open);
+        let text = format!("{open}label{}", crate::hyperlink::CLOSE_LINK);
+        assert_eq!(scan(&text).count(), 3);
+        assert_eq!(strip_ansi(&text), "label");
+        assert_eq!(display_width(&text), 5);
+        assert_eq!(classify(&open), SgrKind::Other);
+        let mut active = ActiveStyle::default();
+        active.observe(Attr::Bold.open());
+        active.observe(&open);
+        let mut restored = String::new();
+        active.write(&mut restored);
+        assert!(restored.contains(Attr::Bold.open()));
+        active.observe(RESET_ALL);
+        assert!(active.link.is_some());
+        active.observe(crate::hyperlink::CLOSE_LINK);
+        assert!(active.is_empty());
     }
 }

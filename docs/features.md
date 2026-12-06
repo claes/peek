@@ -66,11 +66,11 @@ partial (`12/3400+`) and a warning appears.
 
 `--sgr` selects styled text input for files or stdin. It overrides document rendering and syntax
 highlighting. It interprets ANSI escape codes for text styling through the ECMA-48 Select Graphic
-Rendition (SGR) function, including supported attributes and 16-color, 256-color, and RGB colors,
-plus legacy backspace overstrikes. Other escape sequences are filtered. Search and geometry use the
-normalized visible text. Output respects `--color` and `--plain`. This supports man-page paging,
-colored Git diffs, GNU `ls` listings, and saved styled logs. See the
-[user examples](../manual/src/file-types/source-code.md#styled-terminal-text).
+Rendition (SGR) function, including supported attributes and 16-color, 256-color, and RGB colors. It
+also supports OSC 8 hyperlinks and legacy backspace overstrikes. Other escape sequences are
+filtered. Search and geometry use the normalized visible text. Output respects `--color` and
+`--plain`. This supports man-page paging, colored Git diffs, GNU `ls` listings, and saved styled
+logs. See the [user examples](../manual/src/file-types/source-code.md#styled-terminal-text).
 
 ### Print mode ✅
 
@@ -1626,10 +1626,11 @@ view for a binary file, there is no primary mode, so `x` does nothing there.
 
 ### Interactive document transformation ◐
 
-`P` opens an explicit Weavon source/destination chooser. Markdown, HTML, text, and PDF results join
-the current document's Tab cycle as Transformed and use the native destination viewer. The original
-file stays unchanged. Each new successful conversion replaces the previous result. Failures and
-cancellation preserve it. There is no automatic conversion or conversion command-line option.
+`P` opens an explicit Weavon source/destination chooser. Markdown, HTML, text, Terminal, and PDF
+results join the current document's Tab cycle as Transformed and use the native destination viewer.
+The original file stays unchanged. Each new successful conversion replaces the previous result.
+Failures and cancellation preserve it. There is no automatic conversion or conversion command-line
+option.
 
 The embedded converter runs on a cancellable worker with a cooperative 30-second deadline and 32 MiB
 input/output limits. External resources, includes, filters, and project configuration are turned

@@ -337,7 +337,11 @@ impl ViewerState {
             let f = self.frame();
             peek_detect::resolve_transparent(f.source.clone(), f.detected.clone())
         };
-        let modes = match (self.mode_builder)(&source, &detected, false) {
+        let modes = match (self.mode_builder)(
+            &source,
+            &detected,
+            crate::compose::ComposeIntent::Ordinary,
+        ) {
             Ok(m) => m,
             Err(e) => {
                 self.flash = Some(format!("load failed: {e}"));
@@ -391,7 +395,7 @@ impl ViewerState {
             peek_detect::resolve_transparent(source, detected)
         };
         let modes = match super::compose_or_defer(deferred, &source, || {
-            (self.mode_builder)(&source, &detected, false)
+            (self.mode_builder)(&source, &detected, crate::compose::ComposeIntent::Ordinary)
         }) {
             Ok(m) => m,
             Err(e) => {

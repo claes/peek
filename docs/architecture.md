@@ -943,12 +943,31 @@ output.
 lookups and iterator return visible text for geometry and search. `styled_window` and `iter_styled`
 return regenerated styles for drawing. Lazy decoder checkpoints include cross-line style and
 control-string state. The checkpoint stride is at least 64 lines and grows for large files, limiting
-the index to 4097 decoder states. A first distant jump must parse the prefix. Later reads can resume
-from a checkpoint. The index stores no rendered document. Working memory remains proportional to the
-current logical line and requested window. Input from stdin retains the existing in-memory buffering
-behavior.
+the index to 4097 decoder states within an 8 MiB state budget. A first distant jump must parse the
+prefix. Later reads can resume from a checkpoint. The index stores no rendered document. Working
+memory remains proportional to the current logical line and requested window. Input from stdin
+retains the existing in-memory buffering behavior.
 
 Each styled logical line establishes its own attributes and ends with a reset when needed. The
 content renderer re-encodes that line for the current `StyleMode`. `ActiveStyle` carries attributes
 as well as colors through wrapping and horizontal slicing. Search overlays restore the underlying
 background and preserve attribute changes inside matches.
+
+### Terminal transformation and hyperlinks
+
+The explicit `P` chooser passes a content-width snapshot to Weavon's `ansi` writer. Only the
+Terminal target enables `WrapAuto`. Other conversion targets retain their writer options. Typed
+composition intent routes generated Terminal bytes directly through the shared SGR Content mode.
+Wrapping and line numbers start off. Resizing doesn't rerun Weavon.
+
+`peek-theme::hyperlink` validates absolute URI targets and encodes canonical OSC 8 controls.
+`SgrDecoder` assigns stable namespaced IDs, retains links separately from font state, and strips all
+other OSC commands. Plain decoding supplies only visible text for search. Styled helpers preserve
+links across cuts and close each output scope. Color reduction preserves canonical link IDs.
+
+The `ratatui` adapter caches text and display-cell link ranges. After normal text, image, and status
+rendering, it decorates linked leading grapheme cells with canonical open/close sequences and
+`CellDiffOption::ForcedWidth`. This keeps control bytes out of diff geometry and makes target-only
+changes visible to the diff. Graphics rectangles and status cells stay untouched. Each linked cell
+closes its scope. Error and terminal cleanup also attempt a close. Print output uses range-level
+transitions instead of per-cell encoding.

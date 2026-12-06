@@ -59,6 +59,7 @@ pub enum Target {
     Markdown,
     Html,
     Text,
+    Terminal,
     Pdf,
 }
 
@@ -68,6 +69,7 @@ impl Target {
             "markdown" | "md" => Some(Self::Markdown),
             "html" => Some(Self::Html),
             "text" | "txt" | "plain" => Some(Self::Text),
+            "terminal" | "ansi" | "sgr" => Some(Self::Terminal),
             "pdf" => Some(Self::Pdf),
             _ => None,
         }
@@ -77,6 +79,7 @@ impl Target {
             Self::Markdown => "Markdown",
             Self::Html => "HTML",
             Self::Text => "Text",
+            Self::Terminal => "Terminal",
             Self::Pdf => "PDF",
         }
     }
@@ -85,6 +88,7 @@ impl Target {
             Self::Markdown => "md",
             Self::Html => "html",
             Self::Text => "txt",
+            Self::Terminal => "ansi",
             Self::Pdf => "pdf",
         }
     }
@@ -93,6 +97,7 @@ impl Target {
             Self::Markdown => "gfm",
             Self::Html => "html5",
             Self::Text => "plain",
+            Self::Terminal => "ansi",
             Self::Pdf => "",
         }
     }
@@ -102,6 +107,7 @@ pub struct Converted {
     pub bytes: Vec<u8>,
     pub name: String,
     pub warnings: Vec<String>,
+    pub columns: Option<usize>,
 }
 
 /// Suggest a reader without treating unknown XML/JSON as a document dialect.
@@ -149,6 +155,7 @@ pub fn convert(
     from: &str,
     target: Target,
     cancel: CancelToken,
+    columns: usize,
 ) -> Result<Converted> {
     ensure!(
         SOURCE_FORMATS.contains(&from),
@@ -210,7 +217,12 @@ pub fn convert(
         let mut options = WriterOptions::default();
         options.extensions =
             FormatSpec::parse(target.writer()).extensions_with_mode(CompatMode::Pandoc3_13)?;
-        options.wrap_text = WrapOption::WrapNone;
+        options.wrap_text = if target == Target::Terminal {
+            options.columns = i64::try_from(columns.max(1)).unwrap_or(i64::MAX);
+            WrapOption::WrapAuto
+        } else {
+            WrapOption::WrapNone
+        };
         options.highlight_style = None;
         let out = weavon::formats::writer(target.writer())
             .context("destination writer unavailable")?
@@ -255,6 +267,7 @@ pub fn convert(
         bytes: output,
         name: format!("{stem}.transformed.{}", target.extension()),
         warnings,
+        columns: (target == Target::Terminal).then_some(columns.max(1)),
     })
 }
 
@@ -276,7 +289,7 @@ mod tests {
             "test.rst",
         );
         for target in [Target::Markdown, Target::Html, Target::Text, Target::Pdf] {
-            let result = convert(&source, "rst", target, CancelToken::new()).unwrap();
+            let result = convert(&source, "rst", target, CancelToken::new(), 80).unwrap();
             assert!(!result.bytes.is_empty());
             if target == Target::Pdf {
                 assert!(result.bytes.starts_with(b"%PDF-"));
@@ -286,14 +299,14 @@ mod tests {
         }
         let token = CancelToken::new();
         token.cancel();
-        assert!(convert(&source, "rst", Target::Markdown, token).is_err());
+        assert!(convert(&source, "rst", Target::Markdown, token, 80).is_err());
     }
 
     #[test]
     fn unknown_json_is_not_a_document_tree() {
         let source = InputSource::memory(b"{}".to_vec(), "unknown.json");
         assert!(suggest(&source, &peek_detect::detect(&source).unwrap()).is_none());
-        assert!(convert(&source, "json", Target::Text, CancelToken::new()).is_err());
+        assert!(convert(&source, "json", Target::Text, CancelToken::new(), 80).is_err());
     }
 
     #[test]
@@ -302,7 +315,7 @@ mod tests {
             b"@book{sample, title={A Visible Book}, author={Doe, Jane}, year={2026}}".to_vec(),
             "test.bib",
         );
-        let result = convert(&source, "bibtex", Target::Text, CancelToken::new()).unwrap();
+        let result = convert(&source, "bibtex", Target::Text, CancelToken::new(), 80).unwrap();
         assert!(
             String::from_utf8(result.bytes)
                 .unwrap()
@@ -323,7 +336,7 @@ mod tests {
         input.write_all(text.as_bytes()).unwrap();
         let modified = input.as_file().metadata().unwrap().modified().unwrap();
         let source = InputSource::File(input.path().to_owned());
-        if let Ok(result) = convert(&source, "rst", Target::Text, CancelToken::new()) {
+        if let Ok(result) = convert(&source, "rst", Target::Text, CancelToken::new(), 80) {
             assert!(
                 !String::from_utf8(result.bytes)
                     .unwrap()
@@ -340,6 +353,48 @@ mod tests {
     #[test]
     fn oversized_input_is_rejected_before_parsing() {
         let source = InputSource::memory(vec![b'x'; MAX_BYTES as usize + 1], "large.md");
-        assert!(convert(&source, "markdown", Target::Text, CancelToken::new()).is_err());
+        assert!(convert(&source, "markdown", Target::Text, CancelToken::new(), 80).is_err());
+    }
+
+    #[test]
+    fn terminal_aliases_width_and_links() {
+        for alias in ["Terminal", "ansi", "sgr"] {
+            assert_eq!(Target::parse(alias), Some(Target::Terminal));
+        }
+        let markdown = "# Heading\n\n[linked label](https://example.test/) with **bold** words and a paragraph that is long enough to wrap across several lines in narrow windows.\n\n| First | Second |\n|---|---|\n| Longer table contents | Another table cell |\n";
+        let source = InputSource::memory(markdown.as_bytes().to_vec(), "test.md");
+        let render = |width| {
+            convert(
+                &source,
+                "markdown",
+                Target::Terminal,
+                CancelToken::new(),
+                width,
+            )
+            .unwrap()
+        };
+        let narrow = render(32);
+        let wide = render(80);
+        assert_eq!(narrow.columns, Some(32));
+        assert!(narrow.name.ends_with(".ansi"));
+        let a = String::from_utf8(narrow.bytes).unwrap();
+        let b = String::from_utf8(wide.bytes).unwrap();
+        assert!(a.contains("\x1b]8;"));
+        assert!(a.contains("https://example.test/"));
+        assert!(a.lines().count() > b.lines().count());
+        let widths = |s: &str| s.lines().map(peek_theme::display_width).max().unwrap();
+        assert!(widths(&a) <= 32, "{a:?}");
+        assert!(widths(&b) > widths(&a));
+        for (from, text) in [
+            (
+                "html",
+                "<p><a href='https://example.test/'>HTML link</a></p>",
+            ),
+            ("rst", "Title\n=====\n\nSome **bold** text.\n"),
+        ] {
+            let input = InputSource::memory(text.as_bytes().to_vec(), "input");
+            let result = convert(&input, from, Target::Terminal, CancelToken::new(), 40).unwrap();
+            assert!(!result.bytes.is_empty());
+        }
     }
 }

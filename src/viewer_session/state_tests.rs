@@ -45,7 +45,7 @@ fn transformed_view_keeps_native_controls_and_original_positions() {
     let original_position = format!("{:?}", state.frame().modes[original].position());
     state.frame_mut().scroll[original] = 35;
     let converted =
-        transform::convert(&source, "rst", Target::Markdown, CancelToken::new()).unwrap();
+        transform::convert(&source, "rst", Target::Markdown, CancelToken::new(), 80).unwrap();
     state
         .install_transformed(converted, "rst", Target::Markdown)
         .unwrap();
@@ -76,7 +76,8 @@ fn transformed_view_keeps_native_controls_and_original_positions() {
             .as_ref(),
         bytes
     );
-    let replacement = transform::convert(&source, "rst", Target::Text, CancelToken::new()).unwrap();
+    let replacement =
+        transform::convert(&source, "rst", Target::Text, CancelToken::new(), 80).unwrap();
     state
         .install_transformed(replacement, "rst", Target::Text)
         .unwrap();
@@ -150,7 +151,8 @@ fn transformed_pdf_and_html_use_native_modes_and_failed_replacement_is_atomic() 
         if target == Target::Pdf && !peek_types::types::pdf::package::available() {
             continue;
         }
-        let output = transform::convert(&source, "markdown", target, CancelToken::new()).unwrap();
+        let output =
+            transform::convert(&source, "markdown", target, CancelToken::new(), 80).unwrap();
         state
             .install_transformed(output, "markdown", target)
             .unwrap();
@@ -173,7 +175,8 @@ fn transformed_pdf_and_html_use_native_modes_and_failed_replacement_is_atomic() 
                 Converted {
                     bytes: b"not a PDF".to_vec(),
                     name: "bad.pdf".into(),
-                    warnings: vec![]
+                    warnings: vec![],
+                    columns: None
                 },
                 "markdown",
                 Target::Pdf
@@ -194,7 +197,8 @@ fn conversion_completion_cannot_attach_to_a_different_frame() {
     state.confirm_transform_target("markdown".into(), "Markdown");
     let child = InputSource::memory(b"Other document".to_vec(), "other.txt");
     let detected = peek_detect::detect(&child).unwrap();
-    let modes = (state.mode_builder)(&child, &detected, false).unwrap();
+    let modes =
+        (state.mode_builder)(&child, &detected, crate::compose::ComposeIntent::Ordinary).unwrap();
     state
         .push_direct_frame(peek_foundation::viewer::modes::DescendFrame {
             source: child,
@@ -239,11 +243,7 @@ fn build_state(args_argv: &[&str], source: InputSource, detected: Detected) -> V
     let modes = registry.compose_modes(&source, &detected).unwrap();
     let registry_for_builder = registry.clone();
     let mode_builder: ModeBuilder = Box::new(move |s, d, transformed| {
-        if transformed {
-            registry_for_builder.compose_transformed(s, d)
-        } else {
-            registry_for_builder.compose_modes(s, d)
-        }
+        registry_for_builder.compose_with_intent(s, d, transformed)
     });
     ViewerState::new(
         source,
@@ -276,11 +276,7 @@ fn build_deferred_state(
     let modes = registry.compose_modes(&source, &detected).unwrap();
     let registry_for_builder = registry.clone();
     let mode_builder: ModeBuilder = Box::new(move |s, d, transformed| {
-        if transformed {
-            registry_for_builder.compose_transformed(s, d)
-        } else {
-            registry_for_builder.compose_modes(s, d)
-        }
+        registry_for_builder.compose_with_intent(s, d, transformed)
     });
     ViewerState::new(
         source,
@@ -822,11 +818,7 @@ fn deferred_listing_builds_toc_on_enter() {
     .unwrap();
     let registry_for_builder = registry.clone();
     let mode_builder: ModeBuilder = Box::new(move |s, d, transformed| {
-        if transformed {
-            registry_for_builder.compose_transformed(s, d)
-        } else {
-            registry_for_builder.compose_modes(s, d)
-        }
+        registry_for_builder.compose_with_intent(s, d, transformed)
     });
     let mut state = ViewerState::new(
         source,
@@ -867,4 +859,58 @@ fn deferred_listing_builds_toc_on_enter() {
         "reseeded to the archive listing"
     );
     state.ensure_active_rendered().unwrap();
+}
+
+#[test]
+fn terminal_transform_bypasses_detection_and_preserves_writer_layout() {
+    use peek_foundation::viewer::search::{SearchQuery, SearchTarget};
+    use peek_types::types::transform::{self, CancelToken, Target};
+    let _term = peek_foundation::viewer::ui::test_term_override::pin(42, 12);
+    let source = InputSource::memory(
+        b"# Title\n\n[Find me](https://example.test/) and **bold** text.\n".to_vec(),
+        "test.md",
+    );
+    let mut state = build_state(
+        &["peek", "test.md", "--plain", "--line-numbers"],
+        source.clone(),
+        peek_detect::detect(&source).unwrap(),
+    );
+    let output = transform::convert(
+        &source,
+        "markdown",
+        Target::Terminal,
+        CancelToken::new(),
+        42,
+    )
+    .unwrap();
+    state
+        .install_transformed(output, "markdown", Target::Terminal)
+        .unwrap();
+    let active = state.frame().active;
+    let (generated, detected) = state.frame().active_source();
+    assert!(generated.name().ends_with(".ansi"));
+    assert!(matches!(
+        detected.file_type,
+        peek_detect::FileType::SourceCode { syntax: None }
+    ));
+    assert_eq!(state.frame().source.name(), "test.md");
+    state.ensure_active_rendered().unwrap();
+    let query = SearchQuery::compile("Find me", false).unwrap();
+    assert!(matches!(
+        state.frame_mut().modes[active].set_search(Some(&query)),
+        SearchTarget::Owned
+    ));
+    let segments = state.frame().modes[active].status_segments(&state.peek_theme);
+    assert!(segments.iter().any(|(s, _)| s == "1/1"));
+    assert!(!segments.iter().any(|(s, _)| s == "Wrap"));
+    assert!(state.try_active_handle(Action::ToggleSoftWrap));
+    assert!(state.try_active_handle(Action::ToggleLineNumbers));
+    state.confirm_transform_target("markdown".into(), "Terminal");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.transform_job.is_some() && std::time::Instant::now() < deadline {
+        state.poll_transform();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(state.transform_job.is_none());
+    assert_eq!(active_id(&state), ModeId::Transformed);
 }

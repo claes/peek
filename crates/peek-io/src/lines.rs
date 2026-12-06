@@ -22,12 +22,42 @@ const ANCHOR_STRIDE: usize = 1024;
 /// its visible text or the state captured for subsequent lines.
 pub trait LineTransform {
     fn clone_state(&self) -> Box<dyn LineTransform>;
+    /// Conservative heap and inline bytes retained by one snapshot.
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+    }
     fn decode(&mut self, line: &str, styled: bool) -> String;
 }
 
 struct TransformIndex {
     stride: usize,
+    budget: usize,
+    retained: usize,
     checkpoints: BTreeMap<usize, (u64, Box<dyn LineTransform>)>,
+}
+
+impl TransformIndex {
+    fn insert(&mut self, line: usize, offset: u64, decoder: &dyn LineTransform) {
+        if self.checkpoints.contains_key(&line) {
+            return;
+        }
+        let snapshot = decoder.clone_state();
+        let cost = snapshot.retained_bytes();
+        let initial = self.checkpoints[&0].1.retained_bytes();
+        if cost > self.budget.saturating_sub(initial) {
+            return;
+        }
+        while self.retained.saturating_add(cost) > self.budget {
+            let Some(key) = self.checkpoints.keys().copied().find(|k| *k != 0) else {
+                break;
+            };
+            if let Some((_, state)) = self.checkpoints.remove(&key) {
+                self.retained = self.retained.saturating_sub(state.retained_bytes());
+            }
+        }
+        self.retained += cost;
+        self.checkpoints.insert(line, (offset, snapshot));
+    }
 }
 
 /// Streaming, random-access view of an input source as a sequence of
@@ -76,12 +106,14 @@ impl LineSource {
         })
     }
 
-    /// Open a text view with a stateful decoder. Sparse snapshots bound
-    /// index memory to 4097 decoder states, without parsing at startup.
+    /// Open a text view with a stateful decoder. Sparse snapshots retain at
+    /// most 4097 states within an 8 MiB state budget, without parsing at startup.
     pub fn open_transformed(source: &InputSource, decoder: Box<dyn LineTransform>) -> Result<Self> {
         let mut lines = Self::open(source)?;
         lines.transform = Some(RefCell::new(TransformIndex {
             stride: 64.max(lines.total_lines.div_ceil(4096)),
+            budget: 8 * 1024 * 1024,
+            retained: decoder.retained_bytes(),
             checkpoints: BTreeMap::from([(0, (0, decoder))]),
         }));
         Ok(lines)
@@ -290,10 +322,7 @@ impl<'a> LineReader<'a> {
                 let mut index = index.borrow_mut();
                 if self.logical_line.is_multiple_of(index.stride) {
                     let offset = self.next_offset - self.carry.len() as u64;
-                    index
-                        .checkpoints
-                        .entry(self.logical_line)
-                        .or_insert_with(|| (offset, decoder.clone_state()));
+                    index.insert(self.logical_line, offset, decoder.as_ref());
                 }
             }
             Ok(output)
@@ -648,5 +677,34 @@ mod tests {
         let s = InputSource::stdin(Bytes::from_static(&[0x80]));
         let ls = LineSource::open(&s).unwrap();
         assert!(ls.line(0).is_err());
+    }
+
+    #[test]
+    fn transformed_checkpoint_budget_evicts_and_replays() {
+        struct Costly(usize);
+        impl LineTransform for Costly {
+            fn clone_state(&self) -> Box<dyn LineTransform> {
+                Box::new(Self(self.0))
+            }
+            fn retained_bytes(&self) -> usize {
+                512
+            }
+            fn decode(&mut self, _: &str, _: bool) -> String {
+                let out = self.0.to_string();
+                self.0 += 1;
+                out
+            }
+        }
+        let source = InputSource::memory("line\n".repeat(1000).into_bytes(), "test");
+        let lines = LineSource::open_transformed(&source, Box::new(Costly(0))).unwrap();
+        lines.transform.as_ref().unwrap().borrow_mut().budget = 1536;
+        let all = lines.iter_styled().collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(all[999], "999");
+        for n in [500, 60, 900, 1] {
+            assert_eq!(lines.styled_window(n..n + 1).unwrap(), [n.to_string()]);
+            let index = lines.transform.as_ref().unwrap().borrow();
+            assert!(index.retained <= index.budget);
+            assert!(index.checkpoints.len() <= 3 && index.checkpoints.contains_key(&0));
+        }
     }
 }
