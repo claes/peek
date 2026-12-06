@@ -394,6 +394,153 @@ mod tests {
     }
 
     #[test]
+    fn footnote_paragraphs_and_wrapped_lines_remain_in_the_definition() {
+        // Fixture section 22, at narrow and wide reading widths.
+        let input = "Body[^note].\n\n[^note]: first paragraph with enough words to wrap across rows\n\n    second paragraph with more words\n\noutside\n";
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for width in [20, 80] {
+                let rows = render(
+                    input,
+                    width,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap();
+                let text: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+                let first = text
+                    .iter()
+                    .position(|row| row.contains("[^note]:"))
+                    .unwrap();
+                let last = text.iter().position(|row| row == "outside").unwrap();
+                assert!(
+                    text[first + 1..last]
+                        .iter()
+                        .all(|row| row.trim().is_empty() || row.starts_with("    ")),
+                    "{text:?}"
+                );
+                assert!(
+                    text.iter().any(|row| row.starts_with("    second")),
+                    "{text:?}"
+                );
+                assert_eq!(text.join("\n").matches("[^note]:").count(), 1);
+                assert!(
+                    rows.iter()
+                        .all(|row| peek_theme::display_width(row) <= width),
+                    "{rows:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn footnote_nested_blocks_share_a_continuation_indent() {
+        let input = "[^a]: intro\n\n    - child\n      - nested\n\n    > quote\n\n    ```text\n    code\n    ```\n\n    | head |\n    | --- |\n    | cell |\n\n    final paragraph\n\noutside\n";
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for width in [20, 80] {
+                let rows = render(
+                    input,
+                    width,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap();
+                let text: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+                for prefix in [
+                    "    • child",
+                    "      • nested",
+                    "    ▍ quote",
+                    "      code",
+                    "    ┌",
+                    "    final",
+                ] {
+                    assert!(
+                        text.iter().any(|row| row.starts_with(prefix)),
+                        "{prefix:?}: {text:?}"
+                    );
+                }
+                assert_eq!(text.last().unwrap(), "outside");
+                assert!(
+                    rows.iter()
+                        .all(|row| peek_theme::display_width(row) <= width),
+                    "{rows:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn block_first_footnotes_put_the_label_before_the_block() {
+        let cases = [
+            ("[^a]:\n    - child\n", "• child"),
+            ("[^a]: > quote\n", "▍ quote"),
+            ("[^a]:\n    ```text\n    code\n    ```\n", "code"),
+            ("[^a]:\n        code\n", "code"),
+            ("[^a]:\n    | head |\n    | --- |\n    | cell |\n", "┌"),
+            ("[^a]:\n    ---\n", "─"),
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for (input, content) in cases {
+                let rows = render(
+                    input,
+                    20,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap();
+                let text: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+                assert_eq!(text[0].trim_end(), "[^a]:", "{text:?}");
+                assert!(
+                    text.iter()
+                        .skip(1)
+                        .all(|row| row.trim().is_empty() || row.starts_with("    ")),
+                    "{text:?}"
+                );
+                assert!(
+                    text.iter().skip(1).any(|row| row.contains(content)),
+                    "{text:?}"
+                );
+                assert_eq!(text.join("\n").matches("[^a]:").count(), 1);
+                assert!(
+                    rows.iter().all(|row| peek_theme::display_width(row) <= 20),
+                    "{rows:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quoted_and_following_footnotes_keep_separate_scopes() {
+        let input = "> Body[^a].\n>\n> [^a]: first\n>\n>     second\n\noutside\n\n[^b]: another\n";
+        let text = render_plain(input);
+        assert!(
+            text.iter().any(|row| row.starts_with("▍ [^a]: first")),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|row| row.starts_with("▍     second")),
+            "{text:?}"
+        );
+        assert!(text.iter().any(|row| row == "outside"), "{text:?}");
+        assert!(text.iter().any(|row| row == "[^b]: another"), "{text:?}");
+    }
+
+    #[test]
+    fn empty_footnote_definitions_keep_their_label() {
+        let text = render_plain("[^empty]:\n\noutside\n");
+        assert_eq!(text[0].trim_end(), "[^empty]:", "{text:?}");
+        assert_eq!(text.last().unwrap(), "outside");
+    }
+
+    #[test]
     fn hard_breaks_start_new_rows_and_soft_breaks_reflow() {
         // Fixture sections 6 and 15; CommonMark 0.31.2 hard/soft line breaks.
         for separator in ["  \n", "\\\n"] {

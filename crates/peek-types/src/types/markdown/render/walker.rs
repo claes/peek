@@ -1,4 +1,4 @@
-//! Event walker. Tracks the open container stack (lists, blockquotes)
+//! Event walker. Tracks open lists, blockquotes, and footnote definitions
 //! plus the current leaf block (paragraph, heading) and emits each
 //! block through the wrap helper with the right prefix chain.
 //!
@@ -17,6 +17,8 @@ use super::table;
 use super::wrap::{InlineText, wrap_with_prefixes};
 use crate::viewer::highlight_lines;
 use crate::viewer::ui::expand_tabs;
+
+const FOOTNOTE_INDENT: &str = "    ";
 
 pub(super) struct Walker<'a> {
     out: Vec<String>,
@@ -49,10 +51,6 @@ pub(super) struct Walker<'a> {
     /// Some while a Table is open. Cells route inline events into the
     /// builder's current_cell buffer; End(Table) renders the result.
     table: Option<TableBuilder>,
-    /// One-shot prefix consumed by the next emitted block's first
-    /// line. Used by footnote definitions to inject the `[^label]: `
-    /// header onto the inner Paragraph's first wrapped row.
-    pending_first_line: Option<String>,
     /// Nesting depth of open `Blockquote` containers. The container
     /// stack already tracks this; we mirror it here so the
     /// outermost-close finalizer can paint the highlight without
@@ -95,11 +93,10 @@ enum InlineTarget {
     Image { url: String },
 }
 
-/// An open container — list, list item, or blockquote. Stacked so
+/// An open block container. Stacked so
 /// nesting is just push/pop and the prefix chain is the concatenation.
 enum Container {
-    /// Active list. Contributes no prefix; only holds the ordered
-    /// counter so each item can mint the next marker.
+    /// Active list. Owns numbering and spacing without adding a prefix.
     List {
         ordered: Option<u64>,
         loose: bool,
@@ -115,6 +112,11 @@ enum Container {
         marker_consumed: bool,
     },
     Blockquote,
+    /// Keep every block in a definition indented after its first label.
+    Footnote {
+        marker: String,
+        marker_consumed: bool,
+    },
 }
 
 impl<'a> Walker<'a> {
@@ -140,7 +142,6 @@ impl<'a> Walker<'a> {
             containers: Vec::new(),
             suppress_next_blank: false,
             table: None,
-            pending_first_line: None,
             bq_depth: 0,
             bq_outer_start: 0,
         }
@@ -167,6 +168,7 @@ impl<'a> Walker<'a> {
 
             Event::Start(Tag::List(start)) => {
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 if self.emit_unused_item_marker() {
                     // Give a parent with no paragraph its own marker row.
                     self.suppress_next_blank = true;
@@ -183,6 +185,7 @@ impl<'a> Walker<'a> {
 
             Event::Start(Tag::BlockQuote(_)) => {
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 // Insert the inter-block blank with the pre-push prefix
                 // (rail-free), then push the BQ container and suppress
                 // the first inner leaf's blank — otherwise the BQ would
@@ -208,6 +211,7 @@ impl<'a> Walker<'a> {
 
             Event::Start(Tag::Table(alignments)) => {
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 self.maybe_blank_separator();
                 self.table = Some(TableBuilder {
                     alignments,
@@ -271,6 +275,7 @@ impl<'a> Walker<'a> {
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 self.maybe_blank_separator();
                 self.leaf = Some(Leaf::CodeBlock { lang });
                 self.leaf_implicit = false;
@@ -291,19 +296,22 @@ impl<'a> Walker<'a> {
             }
 
             Event::Start(Tag::FootnoteDefinition(label)) => {
-                // pulldown wraps the definition content in its own
-                // Paragraph; let that flow through normally and inject
-                // the label as a one-shot first-line prefix.
                 self.flush_open_leaf();
+                self.emit_unused_footnote_label();
                 self.maybe_blank_separator();
-                let label = format!("[^{label}]: ");
-                self.pending_first_line = Some(self.theme.paint_accent(&label));
-                // The inner Paragraph's open_leaf would otherwise add
-                // a second blank on top of the one we just emitted.
+                self.containers.push(Container::Footnote {
+                    marker: format!("[^{label}]: "),
+                    marker_consumed: false,
+                });
                 self.suppress_next_blank = true;
             }
             Event::End(TagEnd::FootnoteDefinition) => {
-                self.pending_first_line = None;
+                self.flush_open_leaf();
+                self.emit_unused_footnote_label();
+                if matches!(self.containers.last(), Some(Container::Footnote { .. })) {
+                    self.containers.pop();
+                }
+                self.suppress_next_blank = false;
             }
 
             Event::Start(Tag::Emphasis) => self.push_inline_attr(Attr::Italic),
@@ -485,6 +493,21 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// A block-first or empty definition needs a label row before its
+    /// contents. Paragraph-first definitions keep the label inline.
+    fn emit_unused_footnote_label(&mut self) {
+        if matches!(
+            self.containers.last(),
+            Some(Container::Footnote {
+                marker_consumed: false,
+                ..
+            })
+        ) {
+            self.emit_lines(&InlineText::default());
+            self.suppress_next_blank = true;
+        }
+    }
+
     /// Compact only this list's output, once. Repeated Vec::remove calls
     /// would shift the remaining rows for every item in a large tight list.
     fn remove_list_separators(&mut self, separators: &[usize]) {
@@ -605,7 +628,10 @@ impl<'a> Walker<'a> {
         if self.leaf.is_some() {
             return;
         }
-        if matches!(self.containers.last(), Some(Container::Item { .. })) {
+        if matches!(
+            self.containers.last(),
+            Some(Container::Item { .. } | Container::Footnote { .. })
+        ) {
             self.open_leaf(Leaf::Paragraph);
             self.leaf_implicit = true;
         }
@@ -727,6 +753,7 @@ impl<'a> Walker<'a> {
     }
 
     fn emit_rule(&mut self) {
+        self.emit_unused_footnote_label();
         self.maybe_blank_separator();
         let prefix = self.first_line_prefix();
         let avail = self.width.saturating_sub(display_width(&prefix)).max(1);
@@ -787,8 +814,8 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Prefix for the first emitted line of the next block — consumes
-    /// the deepest list item's marker, if any.
+    /// Prefix for the next block's first row. Consume pending item and
+    /// footnote markers; subsequent rows use continuation indentation.
     fn first_line_prefix(&mut self) -> String {
         let mut out = String::new();
         for c in &mut self.containers {
@@ -806,16 +833,24 @@ impl<'a> Walker<'a> {
                         *marker_consumed = true;
                     }
                 }
+                Container::Footnote {
+                    marker,
+                    marker_consumed,
+                } => {
+                    if *marker_consumed {
+                        out.push_str(FOOTNOTE_INDENT);
+                    } else {
+                        out.push_str(&self.theme.paint_accent(marker));
+                        *marker_consumed = true;
+                    }
+                }
             }
-        }
-        if let Some(extra) = self.pending_first_line.take() {
-            out.push_str(&extra);
         }
         out
     }
 
-    /// Prefix for wrapped continuation rows + blank separators. Each
-    /// list-item marker shows as whitespace of matching width.
+    /// Prefix for continuation rows and blank separators. Item padding
+    /// matches the complete marker; footnotes use a fixed indent.
     fn continuation_prefix(&self) -> String {
         let mut out = String::new();
         for c in &self.containers {
@@ -825,6 +860,7 @@ impl<'a> Walker<'a> {
                 Container::Item { marker, .. } => {
                     out.push_str(&" ".repeat(display_width(marker)));
                 }
+                Container::Footnote { .. } => out.push_str(FOOTNOTE_INDENT),
             }
         }
         out
