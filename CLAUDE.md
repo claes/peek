@@ -89,6 +89,7 @@ crates/
                     Types: binary, text, markdown, notebook, sql, sqlite, css, structured (JSON/
                     YAML/TOML/XML), csv, spreadsheet, presentation, image, html, email, ebook,
                     document, pdf, eps, comic, svg (retained translation trees + compressed frame cache), audio, archive, directory, disk_image, objfile,
+                    transform (explicit embedded Weavon conversion; no automatic reader fallback),
                     classfile, cert, font, vobject, ds_store, lmdb.
   peek-manual/      user manual embedded in the binary (`--manual`). build.rs + preprocess.rs turn
                     manual/src/ into a static chapter table (drop images, strip relative link
@@ -111,6 +112,8 @@ src/                bin: thin session layer (CLI + 3 dispatch hubs + event loop)
   viewer_session/   ViewerState (state.rs = struct + key dispatch + mode switch; frame.rs =
                     SessionFrame + recursive-peek stack/descend/extract; prompt.rs = modal prompt;
                     render.rs = view cache + recovery + scroll + draw) + event loop.
+                    transform.rs = conversion prompts + cancellable worker + dynamic mode installation;
+                    transformed.rs = native generated-document mode delegation with private source coordinates.
 tests/              process-level CLI tests that spawn the built binary (broken_pipe.rs).
 docs/               builder/agent reference (architecture.md = design + index).
 fuzz/               cargo-fuzz crate (excluded, nightly). `mise run fuzz`. Stable floor in

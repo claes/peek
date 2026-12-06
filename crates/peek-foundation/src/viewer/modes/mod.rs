@@ -67,6 +67,7 @@ pub enum ModeId {
     Listing,
     About,
     Rendered,
+    Transformed,
 }
 
 /// A logical position within the source, expressed in whichever unit the
@@ -258,6 +259,11 @@ pub enum ParentNav {
 pub trait Mode {
     fn id(&self) -> ModeId;
     fn label(&self) -> &str;
+
+    /// Alternate bytes and detection for operations on a generated document.
+    fn source_context(&self) -> Option<(&InputSource, &peek_detect::Detected)> {
+        None
+    }
 
     /// Whether this mode is auxiliary — reachable only via dedicated keys
     /// (`h` Help, `x` Hex, `a` About), not part of the document content.

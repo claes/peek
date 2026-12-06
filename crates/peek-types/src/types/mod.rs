@@ -8,6 +8,8 @@
 /// `render_section`. Replaces the old central `FileExtras` enum.
 mod info_impls;
 
+pub mod transform;
+
 pub mod archive;
 pub mod audio;
 pub mod binary;

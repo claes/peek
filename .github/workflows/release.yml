@@ -228,7 +228,7 @@ jobs:
           STAGE="peek-$VERSION-${{ matrix.target }}"
           mkdir -p "dist/$STAGE"
           cp "target/${{ matrix.target }}/release/peek" "dist/$STAGE/"
-          cp README.md LICENSE "dist/$STAGE/"
+          cp README.md LICENSE LICENSE-weavon "dist/$STAGE/"
           (cd dist && tar czf "$STAGE.tar.gz" "$STAGE")
           (cd dist && shasum -a 256 "$STAGE.tar.gz" > "$STAGE.tar.gz.sha256")
 
@@ -240,7 +240,7 @@ jobs:
           $stage = "peek-$env:VERSION-${{ matrix.target }}"
           New-Item -ItemType Directory -Path "dist/$stage" -Force | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/peek.exe" "dist/$stage/"
-          Copy-Item README.md, LICENSE "dist/$stage/"
+          Copy-Item README.md, LICENSE, LICENSE-weavon "dist/$stage/"
           Compress-Archive -Path "dist/$stage/*" -DestinationPath "dist/$stage.zip"
           $hash = (Get-FileHash -Algorithm SHA256 "dist/$stage.zip").Hash.ToLower()
           "$hash  $stage.zip" | Out-File -Encoding ascii "dist/$stage.zip.sha256"

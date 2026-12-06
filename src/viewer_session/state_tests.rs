@@ -18,6 +18,203 @@ use super::state::{ModeBuilder, ViewerState};
 use crate::Args;
 use crate::compose::Registry;
 
+#[test]
+fn transformed_view_keeps_native_controls_and_original_positions() {
+    use peek_foundation::viewer::search::{SearchQuery, SearchTarget};
+    use peek_types::types::transform::{self, CancelToken, Target};
+    let bytes = (0..160)
+        .map(|i| format!("Paragraph {i}.\n\n"))
+        .collect::<String>()
+        .into_bytes();
+    let source = InputSource::memory(bytes.clone(), "guide.rst");
+    let detected = peek_detect::detect(&source).unwrap();
+    let mut state = build_state(
+        &["peek", "guide.rst", "--plain", "--sgr"],
+        source.clone(),
+        detected,
+    );
+    assert_eq!(
+        state.dispatch_key(key(KeyCode::Char('P'))),
+        Some(Action::Transform)
+    );
+    let original = state.frame().active;
+    state.ensure_active_rendered().unwrap();
+    for _ in 0..20 {
+        state.try_active_scroll(Action::ScrollDown);
+    }
+    let original_position = format!("{:?}", state.frame().modes[original].position());
+    state.frame_mut().scroll[original] = 35;
+    let converted =
+        transform::convert(&source, "rst", Target::Markdown, CancelToken::new()).unwrap();
+    state
+        .install_transformed(converted, "rst", Target::Markdown)
+        .unwrap();
+    assert_eq!(active_id(&state), ModeId::Transformed);
+    let transformed = state.frame().active;
+    state.ensure_active_rendered().unwrap();
+    let query = SearchQuery::compile("Paragraph 100", false).unwrap();
+    let target = state.frame_mut().modes[transformed].set_search(Some(&query));
+    assert!(matches!(target, SearchTarget::ScrollTo(_)));
+    state.frame_mut().scroll[transformed] = 12;
+    state.apply(Action::CycleView).unwrap();
+    while state.frame().active != original {
+        state.apply(Action::CycleView).unwrap();
+    }
+    assert_eq!(state.frame().scroll[original], 35);
+    assert_eq!(
+        format!("{:?}", state.frame().modes[original].position()),
+        original_position
+    );
+    while active_id(&state) != ModeId::Transformed {
+        state.apply(Action::CycleView).unwrap();
+    }
+    assert_eq!(state.frame().scroll[transformed], 12);
+    assert_eq!(
+        source
+            .read_bytes(peek_io::limits::Budget::WholeDoc("test"))
+            .unwrap()
+            .as_ref(),
+        bytes
+    );
+    let replacement = transform::convert(&source, "rst", Target::Text, CancelToken::new()).unwrap();
+    state
+        .install_transformed(replacement, "rst", Target::Text)
+        .unwrap();
+    assert_eq!(
+        state
+            .frame()
+            .modes
+            .iter()
+            .filter(|m| m.id() == ModeId::Transformed)
+            .count(),
+        1
+    );
+    assert_eq!(state.frame().scroll[transformed], 0);
+    let (generated, detected) = state.frame().active_source();
+    assert!(generated.name().ends_with(".txt"));
+    assert!(matches!(
+        detected.file_type,
+        peek_detect::FileType::SourceCode { .. }
+    ));
+    assert_eq!(state.frame().source.name(), "guide.rst");
+}
+
+#[test]
+fn transform_chooser_never_converts_without_a_destination() {
+    let source = InputSource::memory(b"Title\n=====\n".to_vec(), "test.rst");
+    let mut state = build_state(
+        &["peek", "test.rst"],
+        source.clone(),
+        peek_detect::detect(&source).unwrap(),
+    );
+    state.apply(Action::Transform).unwrap();
+    assert!(state.prompt_active());
+    state.handle_prompt_key(key(KeyCode::Enter)).unwrap();
+    state.handle_prompt_key(key(KeyCode::Enter)).unwrap();
+    assert!(state.prompt_active());
+    assert!(state.transform_job.is_none());
+    state.handle_prompt_key(key(KeyCode::Esc)).unwrap();
+    assert!(!state.prompt_active());
+    assert!(state.frame().mode_index(ModeId::Transformed).is_none());
+}
+
+#[test]
+fn cancelled_conversion_cannot_replace_the_document() {
+    let source = InputSource::memory(b"Title\n=====\n".to_vec(), "test.rst");
+    let mut state = build_state(
+        &["peek", "test.rst"],
+        source.clone(),
+        peek_detect::detect(&source).unwrap(),
+    );
+    state.confirm_transform_target("rst".into(), "Markdown");
+    assert!(state.cancel_transform());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.transform_job.is_some() && std::time::Instant::now() < deadline {
+        state.poll_transform();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(state.transform_job.is_none());
+    assert!(state.frame().mode_index(ModeId::Transformed).is_none());
+}
+
+#[test]
+fn transformed_pdf_and_html_use_native_modes_and_failed_replacement_is_atomic() {
+    use peek_types::types::transform::{self, CancelToken, Converted, Target};
+    let source = InputSource::memory(b"# Heading\n\nSearchable paragraph.\n".to_vec(), "test.md");
+    let mut state = build_state(
+        &["peek", "test.md"],
+        source.clone(),
+        peek_detect::detect(&source).unwrap(),
+    );
+    for target in [Target::Html, Target::Pdf] {
+        if target == Target::Pdf && !peek_types::types::pdf::package::available() {
+            continue;
+        }
+        let output = transform::convert(&source, "markdown", target, CancelToken::new()).unwrap();
+        state
+            .install_transformed(output, "markdown", target)
+            .unwrap();
+        assert_eq!(active_id(&state), ModeId::Transformed);
+        state.ensure_active_rendered().unwrap();
+        if target == Target::Pdf {
+            let entries = state.frame().modes[state.frame().active].extra_actions();
+            assert!(
+                entries
+                    .iter()
+                    .any(|(actions, _)| actions.contains(&Action::CycleFitMode))
+            );
+            assert!(state.try_active_handle(Action::RotateClockwise));
+        }
+    }
+    let old_name = state.frame().active_source().0.name().to_owned();
+    assert!(
+        state
+            .install_transformed(
+                Converted {
+                    bytes: b"not a PDF".to_vec(),
+                    name: "bad.pdf".into(),
+                    warnings: vec![]
+                },
+                "markdown",
+                Target::Pdf
+            )
+            .is_err()
+    );
+    assert_eq!(state.frame().active_source().0.name(), old_name);
+}
+
+#[test]
+fn conversion_completion_cannot_attach_to_a_different_frame() {
+    let source = InputSource::memory(b"# Original".to_vec(), "original.md");
+    let mut state = build_state(
+        &["peek", "original.md"],
+        source.clone(),
+        peek_detect::detect(&source).unwrap(),
+    );
+    state.confirm_transform_target("markdown".into(), "Markdown");
+    let child = InputSource::memory(b"Other document".to_vec(), "other.txt");
+    let detected = peek_detect::detect(&child).unwrap();
+    let modes = (state.mode_builder)(&child, &detected, false).unwrap();
+    state
+        .push_direct_frame(peek_foundation::viewer::modes::DescendFrame {
+            source: child,
+            detected,
+            modes,
+            breadcrumb_label: None,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.transform_job.is_some() && std::time::Instant::now() < deadline {
+        state.poll_transform();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(state.transform_job.is_none());
+    assert!(state.frame().mode_index(ModeId::Transformed).is_none());
+    assert_eq!(state.frame().source.name(), "other.txt");
+    state.apply(Action::Back).unwrap();
+    assert!(state.frame().mode_index(ModeId::Transformed).is_none());
+}
+
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent {
         code,
@@ -41,7 +238,13 @@ fn build_state(args_argv: &[&str], source: InputSource, detected: Detected) -> V
     let registry = Rc::new(Registry::new(&args.compose_opts()).unwrap());
     let modes = registry.compose_modes(&source, &detected).unwrap();
     let registry_for_builder = registry.clone();
-    let mode_builder: ModeBuilder = Box::new(move |s, d| registry_for_builder.compose_modes(s, d));
+    let mode_builder: ModeBuilder = Box::new(move |s, d, transformed| {
+        if transformed {
+            registry_for_builder.compose_transformed(s, d)
+        } else {
+            registry_for_builder.compose_modes(s, d)
+        }
+    });
     ViewerState::new(
         source,
         detected,
@@ -72,7 +275,13 @@ fn build_deferred_state(
     let registry = Rc::new(Registry::new(&args.compose_opts()).unwrap());
     let modes = registry.compose_modes(&source, &detected).unwrap();
     let registry_for_builder = registry.clone();
-    let mode_builder: ModeBuilder = Box::new(move |s, d| registry_for_builder.compose_modes(s, d));
+    let mode_builder: ModeBuilder = Box::new(move |s, d, transformed| {
+        if transformed {
+            registry_for_builder.compose_transformed(s, d)
+        } else {
+            registry_for_builder.compose_modes(s, d)
+        }
+    });
     ViewerState::new(
         source,
         detected,
@@ -612,7 +821,13 @@ fn deferred_listing_builds_toc_on_enter() {
     })
     .unwrap();
     let registry_for_builder = registry.clone();
-    let mode_builder: ModeBuilder = Box::new(move |s, d| registry_for_builder.compose_modes(s, d));
+    let mode_builder: ModeBuilder = Box::new(move |s, d, transformed| {
+        if transformed {
+            registry_for_builder.compose_transformed(s, d)
+        } else {
+            registry_for_builder.compose_modes(s, d)
+        }
+    });
     let mut state = ViewerState::new(
         source,
         detected,

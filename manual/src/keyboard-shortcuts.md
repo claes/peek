@@ -5,6 +5,10 @@ the viewer to open the live help screen.
 
 ## Navigation
 
+`P` opens the experimental document transformation dialog. The result joins the Tab cycle as
+Transformed. Lowercase `p` retains its existing previous-item behavior. See
+[Transforming documents](viewer/transformation.md).
+
 | Key                             | Action                                                                   |
 | ------------------------------- | ------------------------------------------------------------------------ |
 | `q`, `Ctrl+c`                   | Quit                                                                     |

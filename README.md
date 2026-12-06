@@ -117,6 +117,11 @@ peek server.pem                     # certificate — subject, validity, SANs, f
 
 The file types are only half the tool. The same binary also runs **operations** on those files.
 
+In the interactive viewer, press `P` to convert a document to Markdown, HTML, text, or PDF with
+embedded Weavon. The result joins the Tab cycle as **Transformed**, with the destination's normal
+viewing controls. Conversion is experimental and leaves the source untouched. See
+[Transforming documents](manual/src/viewer/transformation.md).
+
 ### Inspect metadata
 
 peek shows metadata in human-readable form, or as JSON for pipelines:

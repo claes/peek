@@ -110,3 +110,9 @@ bibliographic facts about public-domain works and is itself freely redistributab
 Gutenberg's trademark restrictions apply only to use of the "Project Gutenberg" name, not to the
 underlying metadata. The fixture normalises the first 2500 text entries into eight tables (books /
 authors / subjects / bookshelves / languages plus three join tables) and a `popular_authors` view.
+
+## Document conversion
+
+Interactive document transformation uses [Weavon](https://github.com/weavon/weavon), licensed under
+MIT or Apache-2.0. Its embedded PDF fonts and other third-party notices are included in
+[LICENSE-weavon](LICENSE-weavon). No external Weavon executable is distributed.

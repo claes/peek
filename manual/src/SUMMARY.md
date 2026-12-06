@@ -7,6 +7,7 @@
 - [Installation](./installation.md)
 - [Quick start](./quick-start.md)
 - [Operating modes](./operating-modes.md)
+- [Transforming documents](./viewer/transformation.md)
 - [Keyboard shortcuts](./keyboard-shortcuts.md)
 
 # File types

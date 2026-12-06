@@ -53,6 +53,18 @@ impl ViewerState {
                     self.frame_mut().views[active] = Some(view);
                 }
                 Err(e) => {
+                    // A generated view must never re-detect or degrade using original bytes.
+                    if self.frame().modes[active].id() == ModeId::Transformed {
+                        self.flash = Some(format!("cannot display transformed document: {e:#}"));
+                        self.frame_mut().views[active] = Some(RenderedView {
+                            bitmap: None,
+                            lines: vec![format!("Transformed view failed: {e:#}")],
+                            scroll_at: scroll,
+                            rows_at: rows,
+                            total: 1,
+                        });
+                        return Ok(());
+                    }
                     // Frame may have been built from a name-biased detect
                     // (file extension lied about the content). Try
                     // magic-byte-only re-detection once; if it yields a
@@ -117,7 +129,7 @@ impl ViewerState {
         // decompressed inner content.
         let (source_clone, retried) =
             peek_detect::resolve_transparent(self.frame().source.clone(), retried);
-        let modes = (self.mode_builder)(&source_clone, &retried)?;
+        let modes = (self.mode_builder)(&source_clone, &retried, false)?;
         let file_info = crate::gather::gather(&source_clone, &retried)?;
         let frame = self.frame_mut();
         frame.source = source_clone;

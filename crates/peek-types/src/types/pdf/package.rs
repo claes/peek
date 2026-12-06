@@ -36,6 +36,11 @@ use crate::viewer::listing::FlatEntry;
 /// `PdfDocument` borrows from it for as long as the doc lives.
 static PDFIUM: OnceLock<Result<Pdfium, String>> = OnceLock::new();
 
+/// Whether native PDF previews can be opened in this process.
+pub fn available() -> bool {
+    pdfium().is_ok()
+}
+
 fn pdfium() -> Result<&'static Pdfium> {
     let result = PDFIUM.get_or_init(init_pdfium);
     result
