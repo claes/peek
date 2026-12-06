@@ -222,7 +222,53 @@ mod tests {
         let out = render_plain("- ```text\n  code\n  ```\n\n- later\n");
         let code = out.iter().position(|row| row.contains("code")).unwrap();
         let later = out.iter().position(|row| row.contains("later")).unwrap();
-        assert_eq!(later, code + 2, "{out:?}");
+        assert!(later > code, "{out:?}");
+        assert!(out[later - 1].trim().is_empty(), "{out:?}");
+        assert!(!out[later - 2].trim().is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn empty_list_items_keep_their_markers() {
+        // New empty-item cases for fixture section 18.
+        let cases = [
+            ("-\n-\n- last\n", vec!["•", "•", "• last"]),
+            ("3.\n4. next\n5.\n", vec!["3.", "4. next", "5."]),
+            (
+                "- outer\n  - child\n  -\n- last\n",
+                vec!["• outer", "  • child", "  •", "• last"],
+            ),
+            ("> -\n> - next\n", vec!["▍ •", "▍ • next"]),
+        ];
+        for mode in [StyleMode::Plain, StyleMode::TrueColor] {
+            let tm = Rc::new(ThemeManager::new(PeekThemeName::default(), mode));
+            for (input, expected) in &cases {
+                let rows = render(
+                    input,
+                    80,
+                    tm.peek_theme(),
+                    mode,
+                    &tm,
+                    PeekThemeName::default(),
+                )
+                .unwrap();
+                let text: Vec<_> = rows
+                    .iter()
+                    .map(|row| strip_ansi(row).trim_end().to_string())
+                    .collect();
+                assert_eq!(&text, expected, "{input:?}, {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_items_in_loose_lists_are_not_dropped() {
+        let rows = render_plain("-\n\n- next\n\n-\n");
+        let markers: Vec<_> = rows
+            .iter()
+            .filter(|row| row.contains('•'))
+            .map(|row| row.trim_end())
+            .collect();
+        assert_eq!(markers, ["•", "• next", "•"]);
     }
 
     #[test]

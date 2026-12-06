@@ -457,10 +457,28 @@ impl<'a> Walker<'a> {
         if self.leaf.is_some() {
             self.close_leaf();
         }
+        self.emit_unused_item_marker();
         if let Some(Container::Item { .. }) = self.containers.last() {
             self.containers.pop();
         }
         self.suppress_next_blank = true;
+    }
+
+    /// An empty item still owns a visible marker. Use the normal prefix
+    /// path so nested indentation and blockquote rails remain intact.
+    fn emit_unused_item_marker(&mut self) -> bool {
+        if matches!(
+            self.containers.last(),
+            Some(Container::Item {
+                marker_consumed: false,
+                ..
+            })
+        ) {
+            self.emit_lines(&InlineText::default());
+            true
+        } else {
+            false
+        }
     }
 
     /// Compact only this list's output, once. Repeated Vec::remove calls
