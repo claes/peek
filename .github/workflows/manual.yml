@@ -1,12 +1,6 @@
 name: Manual
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - manual/**
-      - mise.toml
-      - .github/workflows/manual.yml
   workflow_dispatch:
 
 permissions:
